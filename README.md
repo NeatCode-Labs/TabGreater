@@ -70,7 +70,9 @@ exchanges directly: there is no backend, no account and nothing is collected.
   refreshed daily).
 - **Market search** — browse by name, symbol, instrument type and source in "+ Add pair" and widget setup. Scroll for more results.
 - **Sources** — Binance, Gate.io, Kraken, KuCoin and MEXC spot markets, plus Hyperliquid spot, perpetual and outcome markets.
-- **Dark, Light and System themes** in Settings → Display → Theme. Dark is the default.
+- **Display** — use Dark (default), Light, or System in Settings → Display → Theme.
+  The full chart follows the selected theme. Use Watchlist refresh rate in the same section
+  to set how often watchlist prices and mini-charts redraw.
 - **Number formatting** uses en-US conventions, "shrink zeros" for sub-cent prices
   (`0.0₄123`).
 
@@ -78,10 +80,11 @@ exchanges directly: there is no backend, no account and nothing is collected.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/watchlist.png" width="200" alt="Watchlist with sparkline tiles"><br><sub><b>Watchlist</b></sub></td>
-    <td align="center"><img src="docs/screenshots/chart.png" width="200" alt="Candlestick chart with indicators"><br><sub><b>Chart</b></sub></td>
-    <td align="center"><img src="docs/screenshots/widgets.png" width="200" alt="Home-screen ticker widgets"><br><sub><b>Widgets</b></sub></td>
-    <td align="center"><img src="docs/screenshots/settings.png" width="200" alt="Settings"><br><sub><b>Settings</b></sub></td>
+    <td align="center"><img src="docs/screenshots/watchlist.png" width="160" alt="Watchlist with sparkline tiles"><br><sub><b>Watchlist</b></sub></td>
+    <td align="center"><img src="docs/screenshots/chart.png" width="160" alt="Dark candlestick chart with indicators"><br><sub><b>Chart · Dark</b></sub></td>
+    <td align="center"><img src="docs/screenshots/chart-light.png" width="160" alt="Light BTC/EUR candlestick chart with volume"><br><sub><b>Chart · Light</b></sub></td>
+    <td align="center"><img src="docs/screenshots/widgets.png" width="160" alt="Home-screen ticker widgets"><br><sub><b>Widgets</b></sub></td>
+    <td align="center"><img src="docs/screenshots/settings.png" width="160" alt="Settings showing the theme and watchlist refresh rate"><br><sub><b>Settings</b></sub></td>
   </tr>
 </table>
 

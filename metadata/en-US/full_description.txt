@@ -22,6 +22,11 @@ Track spot pairs, perpetual contracts and event outcomes on Android. Build watch
 * Logarithmic or automatic scale, a fullscreen mode, and sharing the chart as a PNG
 * 30 drawing tools: trend lines, rays, horizontal and vertical lines, channels, Fibonacci retracement / extension / fans, Gann box, shapes, brush, wave patterns, text and tags — with a magnet that snaps to candle prices; drawings are kept per market
 
+<b>Display</b>
+
+* Dark by default. Switch to Light or follow your device with System under Settings → Display → Theme. The full chart follows the selected theme.
+* Set how often watchlist prices and mini-charts redraw while exchange connections stay live.
+
 <b>Home-screen widgets</b>
 
 * Resizable home-screen widgets, one pair per widget
