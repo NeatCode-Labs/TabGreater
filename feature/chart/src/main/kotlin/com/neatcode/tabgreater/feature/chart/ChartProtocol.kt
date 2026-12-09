@@ -46,6 +46,9 @@ data class ChartRpcFailure(
 )
 
 @Serializable
+data class ChartScaleState(val automatic: Boolean)
+
+@Serializable
 data class ChartDataState(
     val ready: Boolean,
     val error: String? = null,
@@ -128,6 +131,7 @@ object ChartProtocol {
     const val ACTION_LOG = "log"
     const val ACTION_READY = "ready"
     const val ACTION_DATA_STATE = "dataState"
+    const val ACTION_SCALE_STATE = "scaleState"
 
     /** Notice: the user's drawings for one market changed (payload: [DrawingsPayload]). */
     const val ACTION_DRAWINGS_CHANGED = "drawingsChanged"

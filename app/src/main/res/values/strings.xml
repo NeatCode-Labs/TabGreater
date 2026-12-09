@@ -161,8 +161,10 @@
     <string name="chart_stat_high">High</string>
     <string name="chart_stat_low">Low</string>
     <string name="chart_stat_volume">Volume</string>
-    <string name="chart_scale_log">log</string>
-    <string name="chart_scale_auto">auto</string>
+    <string name="chart_scale_log">Log</string>
+    <string name="chart_scale_auto">Auto</string>
+    <string name="chart_scale_automatic">Automatic scale</string>
+    <string name="chart_scale_manual">Manual scale</string>
     <string name="chart_type_title">Chart type</string>
     <string name="chart_type_candles">Candles</string>
     <string name="chart_type_hollow">Hollow candles</string>

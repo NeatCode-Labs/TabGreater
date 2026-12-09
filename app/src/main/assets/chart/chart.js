@@ -1283,6 +1283,26 @@
   }
   window.addEventListener('touchcancel', touchCancelled, true);
 
+  // The engine has no dedicated Y-range action. Read the resulting state after its gesture
+  // handlers run, including double-tap resets on an individual axis.
+  var lastAutomatic = null, scaleFrame = 0;
+  function reportAutoScale() {
+    scaleFrame = 0;
+    if (chart === null) { return; }
+    var automatic = chart.getYAxes({ paneId: CANDLE_PANE }).every(function (axis) { return axis.getAutoCalcTickFlag(); });
+    if (lastAutomatic !== automatic) {
+      lastAutomatic = automatic;
+      notice('scaleState', { automatic: automatic });
+    }
+  }
+  function queueScaleReport(e) {
+    if (e && e.type === 'mousemove' && !e.buttons) { return; }
+    if (!scaleFrame) { scaleFrame = requestAnimationFrame(reportAutoScale); }
+  }
+  ['touchmove', 'touchend', 'touchcancel', 'mousemove', 'mouseup', 'dblclick', 'wheel'].forEach(function (type) {
+    window.addEventListener(type, queueScaleReport, { capture: true, passive: true });
+  });
+
   /* --------------------------------------------------------------- boot */
 
   function boot() {
@@ -1337,6 +1357,7 @@
       nativeHostGeneration = Number(hostGeneration) || 0;
       nativeTargetGeneration = Number(targetGeneration) || 0;
       generation++;
+      lastAutomatic = null;
       var oldSymbol = chart.getSymbol(), oldPeriod = chart.getPeriod();
       clearSeriesOnSwap = !oldSymbol || !oldPeriod ||
         oldSymbol.exchange !== sym.exchange || oldSymbol.ticker !== sym.ticker ||
@@ -1354,6 +1375,7 @@
         exchange: sym.exchange, ticker: sym.ticker, instId: sym.instId,
         pricePrecision: sym.pricePrecision, volumePrecision: sym.volumePrecision
       });
+      queueScaleReport();
       return true;
     },
 
@@ -1368,6 +1390,7 @@
       if (mode === 'log') {
         chart.getYAxes({ paneId: CANDLE_PANE }).forEach(guardManualLogRange);
       }
+      queueScaleReport();
     },
 
     // The "auto" button: undo a manual y-axis drag, re-enable autoscale.
@@ -1386,6 +1409,7 @@
         chart.overrideYAxis({ paneId: CANDLE_PANE, name: cur });
       }
       chart.resize();                                  // forceBuildYAxisTick: true
+      queueScaleReport();
     },
 
     setCandleType: function (type) {                   // 'candle_solid'|'candle_stroke'|'ohlc'|'area'

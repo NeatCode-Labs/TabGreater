@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -66,6 +67,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -153,6 +157,7 @@ fun ChartScreen(
     val drawingState by viewModel.drawingState.collectAsStateWithLifecycle()
     val drawingCommand by viewModel.drawingCommand.collectAsStateWithLifecycle()
     val availability by bridge.availability.collectAsStateWithLifecycle()
+    val autoScale by bridge.autoScale.collectAsStateWithLifecycle()
     val chartTarget = state.market?.takeIf { it.active }?.let { ChartTarget(it.key, state.settings.timeframe) }
     val chartAvailability = when (val current = availability) {
         is ChartAvailability.Ready -> if (current.target == chartTarget) current else ChartAvailability.Loading(chartTarget)
@@ -360,6 +365,7 @@ fun ChartScreen(
 
                     ScalePills(
                         logScale = state.settings.logScale,
+                        autoScale = autoScale,
                         onToggleLog = { viewModel.setLogScale(!state.settings.logScale) },
                         onAuto = { autoScaleTick++ },
                         enabled = chartReady,
@@ -725,35 +731,54 @@ private fun StatCell(
 @Composable
 private fun ScalePills(
     logScale: Boolean,
+    autoScale: Boolean,
     onToggleLog: () -> Unit,
     onAuto: () -> Unit,
     enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val scaleDescription = stringResource(if (autoScale) R.string.chart_scale_automatic else R.string.chart_scale_manual)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        ScalePill(stringResource(R.string.chart_scale_log), active = logScale, enabled = enabled, onClick = onToggleLog)
-        ScalePill(stringResource(R.string.chart_scale_auto), active = false, enabled = enabled, onClick = onAuto)
+        ScalePill(
+            label = stringResource(R.string.chart_scale_log),
+            active = logScale,
+            enabled = enabled,
+            modifier = Modifier.toggleable(value = logScale, enabled = enabled, role = Role.Switch) { onToggleLog() },
+        )
+        ScalePill(
+            label = stringResource(R.string.chart_scale_auto),
+            active = autoScale,
+            enabled = enabled,
+            modifier = Modifier.semantics { stateDescription = scaleDescription }
+                .clickable(enabled = enabled, role = Role.Button, onClick = onAuto),
+        )
     }
 }
 
 @Composable
-private fun ScalePill(label: String, active: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun ScalePill(label: String, active: Boolean, enabled: Boolean, modifier: Modifier) {
+    val highlighted = enabled && active
+    val foreground = when {
+        !enabled -> TG.TextTertiary
+        highlighted -> TG.OnAccent
+        else -> TG.TextPrimary
+    }
+    val outline = when {
+        !enabled -> TG.Outline
+        highlighted -> TG.Accent
+        else -> TG.TextTertiary
+    }
     Box(
         modifier = Modifier
             .height(TGDimens.CHIP_H_DP.dp)
             .clip(PillShape)
-            .background(TG.ChipFill)
-            .border(1.dp, TG.Outline, PillShape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .background(if (highlighted) TG.Accent else TG.ChipFill)
+            .border(1.dp, outline, PillShape)
+            .then(modifier)
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            style = TGType.toolbarChip,
-            color = when { !enabled -> TG.TextTertiary; active -> TG.TextPrimary; else -> TG.TextSecondary },
-            maxLines = 1,
-        )
+        Text(label, style = TGType.toolbarChip, color = foreground, maxLines = 1)
     }
 }
 

@@ -1,0 +1,3 @@
+The Log and Auto buttons on the chart now show which scale settings are active.
+• Active buttons have a solid fill in both light and dark themes. Labels stay centered when the state changes.
+• Drag the price axis to scale it manually. Auto turns off. Tap Auto to restore automatic scaling and keep the same time range.

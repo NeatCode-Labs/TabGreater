@@ -384,6 +384,45 @@ const tests = [
       `main-pane indicator extrema must enter the axis range: ${JSON.stringify(snapshot.range)}`);
     expectLinearMapping(snapshot, 'nonpositive main-pane indicator range');
   }],
+  ['Auto tracks and resets the price axis while preserving manual Volume and the time frame', async f => {
+    await loadBars(f, B, variedBars(Array.from({ length: 60 }, (_, i) => 100 + i)));
+    await f.page.evaluate(() => {
+      tg.setIndicators([{ name: 'VOL', calcParams: [5, 10, 20], pane: 'sub' }]);
+      testChart.setBarSpace(13);
+      testChart.scrollByDistance(27);
+    });
+    await paint(f.page);
+    const scaleNotice = () => f.page.evaluate(() => requests.filter(r => r.action === 'scaleState').at(-1)?.payload.automatic);
+    const axisState = id => f.page.evaluate(paneId => {
+      const axis = testChart.getYAxes({ paneId })[0];
+      return { automatic: axis.getAutoCalcTickFlag(), range: axis.getRange() };
+    }, id);
+    assert.equal(await scaleNotice(), true);
+    for (const id of ['tg_sub_VOL', 'candle_pane']) {
+      const { x, y, travel } = await f.page.evaluate(id => {
+        const r = testChart.getDom(id, 'yAxis').getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 4, travel: r.height / 3 };
+      }, id);
+      await f.page.mouse.move(x, y);
+      await f.page.mouse.down();
+      await f.page.mouse.move(x, y + travel, { steps: 6 });
+      await f.page.mouse.up();
+      await paint(f.page);
+      assert.equal((await axisState(id)).automatic, false, id);
+      assert.equal(await scaleNotice(), id === 'tg_sub_VOL');
+    }
+    const manualVolume = await axisState('tg_sub_VOL');
+    const timeframe = () => f.page.evaluate(() => [
+      testChart.getBarSpace().bar, testChart.getOffsetRightDistance(), testChart.getVisibleRange(),
+    ]);
+    const before = await timeframe();
+    await f.page.evaluate(() => tg.resetAutoScale());
+    await paint(f.page);
+    assert.equal((await axisState('candle_pane')).automatic, true);
+    assert.deepEqual(await axisState('tg_sub_VOL'), manualVolume);
+    assert.equal(await scaleNotice(), true);
+    assert.deepEqual(await timeframe(), before);
+  }],
   ['manual y-axis zoom that would cross zero retains the last positive range', async f => {
     await loadBars(f, A, bandBars(0.01, 0.1, 0.025, 0.075));
     await f.page.evaluate(() => tg.setScale('log'));

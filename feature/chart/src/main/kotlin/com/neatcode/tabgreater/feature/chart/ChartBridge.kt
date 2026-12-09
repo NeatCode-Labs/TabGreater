@@ -115,6 +115,9 @@ class ChartBridge(
     /** `true` once `chart.js` has reported that KLineChart booted. */
     val isReady: Boolean get() = readyState.value
 
+    private val autoScaleState = MutableStateFlow(true)
+    val autoScale: StateFlow<Boolean> = autoScaleState.asStateFlow()
+
     private val drawingStateFlow = MutableStateFlow(DrawingState.IDLE)
 
     /**
@@ -178,6 +181,7 @@ class ChartBridge(
     fun onPageStarted(): Long {
         pageGeneration++
         readyState.value = false
+        autoScaleState.value = true
         drawingStateFlow.value = DrawingState.IDLE
         currentTarget?.let { availabilityState.value = ChartAvailability.Loading(it) }
         close()
@@ -191,6 +195,7 @@ class ChartBridge(
         previousTargetGeneration = targetGeneration
         currentTarget = target
         targetGeneration++
+        autoScaleState.value = true
         drawingStateFlow.value = DrawingState.IDLE
         availabilityState.value = ChartAvailability.Loading(target)
         close()
@@ -202,6 +207,7 @@ class ChartBridge(
      * with the old series, so the state it reported no longer holds.
      */
     fun onMarketChanged() {
+        autoScaleState.value = true
         drawingStateFlow.value = DrawingState.IDLE
     }
 
@@ -316,6 +322,10 @@ class ChartBridge(
             ChartProtocol.ACTION_DRAWING_STATE -> {
                 if (!isCurrentRequest(req, pageToken)) return
                 decode(req, DrawingState.serializer())?.let { drawingStateFlow.value = it }
+            }
+            ChartProtocol.ACTION_SCALE_STATE -> {
+                if (!isCurrentRequest(req, pageToken)) return
+                decode(req, ChartScaleState.serializer())?.let { autoScaleState.value = it.automatic }
             }
             ChartProtocol.ACTION_DATA_STATE -> {
                 if (!isCurrentRequest(req, pageToken)) return
