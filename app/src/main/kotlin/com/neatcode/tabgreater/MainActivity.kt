@@ -6,6 +6,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.neatcode.tabgreater.core.data.settings.AppSettings
+import com.neatcode.tabgreater.core.model.TGLightColors
+import org.koin.android.ext.android.inject
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.neatcode.tabgreater.core.live.LiveTickerLauncher
 import com.neatcode.tabgreater.core.model.TGColors
@@ -17,19 +25,31 @@ class MainActivity : ComponentActivity() {
     /** The intent the shell still has to act on; see [PendingLaunch] for why it is queued. */
     private val launch = PendingLaunch()
 
+    private val settings: AppSettings by inject()
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(TGColors.BACKGROUND.toInt()),
-            navigationBarStyle = SystemBarStyle.dark(TGColors.NAV_SURFACE.toInt()),
-        )
+        var themeReady = false
+        splash.setKeepOnScreenCondition { !themeReady }
         // With saved state the activity is being recreated: the restored back stack says what is
         // showing, and its intent — the task's original one after process death, or the one
         // `setIntent` stored — was acted on already. Only a fresh activity acts on its intent.
         if (savedInstanceState == null) launch.offer(intent)
         setContent {
-            TabGreaterTheme {
+            val mode by settings.themeMode.collectAsStateWithLifecycle(initialValue = null)
+            val dark = mode?.isDark(isSystemInDarkTheme()) ?: return@setContent
+            DisposableEffect(dark) {
+                val background = if (dark) TGColors.BACKGROUND else TGLightColors.BACKGROUND
+                val nav = if (dark) TGColors.NAV_SURFACE else TGLightColors.NAV_SURFACE
+                fun bar(color: Long) = if (dark) SystemBarStyle.dark(color.toInt())
+                    else SystemBarStyle.light(color.toInt(), TGColors.SCRIM.toInt())
+                enableEdgeToEdge(statusBarStyle = bar(background), navigationBarStyle = bar(nav))
+                window.setBackgroundDrawable(background.toInt().toDrawable())
+                themeReady = true
+                onDispose { }
+            }
+            TabGreaterTheme(dark) {
                 TabGreaterRoot(launch)
             }
         }

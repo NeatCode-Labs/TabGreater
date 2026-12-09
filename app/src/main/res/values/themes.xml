@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Dark-only app theme. Compose draws everything; this only covers window background + system bars. -->
+    <!-- Brand launch background. The activity applies the saved palette before showing its content. -->
     <style name="Theme.TabGreater" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/tt_background</item>
         <item name="android:windowLightStatusBar">false</item>

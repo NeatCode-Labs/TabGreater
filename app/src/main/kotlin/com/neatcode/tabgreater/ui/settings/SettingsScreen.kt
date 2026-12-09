@@ -84,7 +84,7 @@ fun SettingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
-    var openSheet by rememberSaveable { mutableStateOf(RefreshSheet.NONE) }
+    var openSheet by rememberSaveable { mutableStateOf(SettingsSheet.NONE) }
     var showSamsungChecklist by rememberSaveable { mutableStateOf(false) }
     var showDonate by rememberSaveable { mutableStateOf(false) }
 
@@ -117,6 +117,11 @@ fun SettingsScreen(
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 SectionHeader(R.string.settings_section_display)
                 SettingRow(
+                    title = stringResource(R.string.settings_theme),
+                    subtitle = stringResource(themeLabel(state.themeMode)),
+                    onClick = { openSheet = SettingsSheet.THEME },
+                )
+                SettingRow(
                     title = stringResource(R.string.settings_shrink_zeros),
                     subtitle = stringResource(R.string.settings_shrink_zeros_sub),
                     onClick = { viewModel.setShrinkZeros(!state.shrinkZeros) },
@@ -135,7 +140,7 @@ fun SettingsScreen(
                         secondsLabel(state.watchlistRefreshMs),
                     ),
                     subtitleMaxLines = 2,
-                    onClick = { openSheet = RefreshSheet.WATCHLIST },
+                    onClick = { openSheet = SettingsSheet.WATCHLIST },
                 )
 
                 SectionHeader(R.string.settings_section_watchlists)
@@ -158,7 +163,7 @@ fun SettingsScreen(
                 SettingRow(
                     title = stringResource(R.string.settings_widget_refresh),
                     subtitle = widgetRefreshLabel(state.live.widgetRefresh),
-                    onClick = { openSheet = RefreshSheet.WIDGET },
+                    onClick = { openSheet = SettingsSheet.WIDGET },
                 )
                 HintText(R.string.settings_widget_refresh_hint)
                 // The Wi-Fi gate governs the socket, and only Live opens one — in a timed mode the
@@ -267,16 +272,21 @@ fun SettingsScreen(
     // programmatically, and ModalBottomSheet only reports onDismissRequest for a scrim tap, a drag
     // or the back gesture. Left open, `openSheet` would keep the (hidden) dialog window on screen
     // and tapping the row again would write the same value, so the picker never reopened.
-    val closeSheet = { openSheet = RefreshSheet.NONE }
+    val closeSheet = { openSheet = SettingsSheet.NONE }
     when (openSheet) {
-        RefreshSheet.NONE -> Unit
-        RefreshSheet.WATCHLIST -> WatchlistRateSheet(
+        SettingsSheet.NONE -> Unit
+        SettingsSheet.THEME -> ThemeSheet(
+            current = state.themeMode,
+            onPick = { mode -> viewModel.setThemeMode(mode); closeSheet() },
+            onDismiss = closeSheet,
+        )
+        SettingsSheet.WATCHLIST -> WatchlistRateSheet(
             current = state.watchlistRefreshMs,
             onPick = { ms -> viewModel.setWatchlistRefreshMs(ms); closeSheet() },
             onDismiss = closeSheet,
         )
 
-        RefreshSheet.WIDGET -> WidgetRefreshSheet(
+        SettingsSheet.WIDGET -> WidgetRefreshSheet(
             current = state.live.widgetRefresh,
             onPick = { refresh -> viewModel.setWidgetRefresh(refresh); closeSheet() },
             onDismiss = closeSheet,
@@ -307,7 +317,7 @@ internal val IS_SAMSUNG_DEVICE: Boolean = Build.MANUFACTURER.equals("samsung", i
 /** Accent track, white thumb: the app's switch, shared by every switch on this screen. */
 @Composable
 private fun ttSwitchColors(): SwitchColors = SwitchDefaults.colors(
-    checkedThumbColor = TG.TextPrimary,
+    checkedThumbColor = TG.OnEmphasis,
     checkedTrackColor = TG.Accent,
     checkedBorderColor = TG.Accent,
     uncheckedThumbColor = TG.TextSecondary,

@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -50,6 +52,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,6 +91,8 @@ import com.neatcode.tabgreater.core.data.popular.DEFAULT_POPULAR_PAIRS
 import com.neatcode.tabgreater.core.data.popular.PopularPairsRepository
 import com.neatcode.tabgreater.core.data.repo.MarketRepository
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
+import com.neatcode.tabgreater.core.data.settings.AppSettings
+import com.neatcode.tabgreater.core.data.settings.ThemeMode
 import com.neatcode.tabgreater.core.live.LiveTickerLauncher
 import com.neatcode.tabgreater.core.live.MarketDataRepository
 import com.neatcode.tabgreater.core.model.ExchangeId
@@ -97,6 +102,7 @@ import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.TGColors
 import com.neatcode.tabgreater.core.model.TGDimens
+import com.neatcode.tabgreater.core.model.TGLightColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -120,6 +126,7 @@ class WidgetConfigActivity : ComponentActivity() {
     private val markets: MarketRepository by inject()
     private val popular: PopularPairsRepository by inject()
     private val configs: WidgetConfigStore by inject()
+    private val settings: AppSettings by inject()
     private val refresher: GlanceWidgetRefresher by inject()
     private val marketData: MarketDataRepository by inject()
     private val sparklines: SparklineRepository by inject()
@@ -139,12 +146,11 @@ class WidgetConfigActivity : ComponentActivity() {
             return
         }
 
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(TGColors.BACKGROUND.toInt()),
-            navigationBarStyle = SystemBarStyle.dark(TGColors.BACKGROUND.toInt()),
-        )
         setContent {
-            WidgetConfigTheme {
+            val themeMode: ThemeMode? by settings.themeMode.collectAsState(initial = null)
+            val dark = themeMode?.isDark(isSystemInDarkTheme()) ?: return@setContent
+            LaunchedEffect(dark) { applySystemBarTheme(dark) }
+            WidgetConfigTheme(dark = dark) {
                 WidgetConfigScreen(
                     loadInitial = { configs.get(appWidgetId) },
                     refreshCatalogue = { markets.refreshAll() },
@@ -164,6 +170,19 @@ class WidgetConfigActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    private fun applySystemBarTheme(dark: Boolean) {
+        val darkBackground = TGColors.BACKGROUND.toInt()
+        val darkBar = SystemBarStyle.dark(darkBackground)
+        enableEdgeToEdge(
+            statusBarStyle = if (dark) darkBar else {
+                SystemBarStyle.light(TGLightColors.BACKGROUND.toInt(), darkBackground)
+            },
+            navigationBarStyle = if (dark) darkBar else {
+                SystemBarStyle.light(TGLightColors.NAV_SURFACE.toInt(), darkBackground)
+            },
+        )
     }
 
     /**
@@ -474,6 +493,8 @@ private fun WidgetConfigScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(TW.NavSurface)
+            .navigationBarsPadding()
             .background(TW.Background)
             .safeDrawingPadding()
             .imePadding(),
@@ -669,7 +690,7 @@ private fun PreviewBadge(monogram: String, sideDp: Float, tint: Color) {
     ) {
         Text(
             text = monogram,
-            style = TWType.exchange.copy(
+            style = WidgetPreviewType.exchange.copy(
                 color = tint,
                 fontSize = (sideDp * ExchangeBadgeRenderer.FONT_FRACTION).sp,
                 lineHeight = (sideDp * ExchangeBadgeRenderer.FONT_FRACTION).sp,
@@ -936,6 +957,7 @@ private fun <T> WidgetFilterMenu(
     onSelected: (T?) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val labelColor = if (selected == null) TW.TextSecondary else TW.TextPrimary
     Box {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -950,7 +972,7 @@ private fun <T> WidgetFilterMenu(
             Text(
                 text = label,
                 style = TWType.subtitle,
-                color = if (selected == null) TW.TextSecondary else TW.TextPrimary,
+                color = labelColor,
                 maxLines = 1,
             )
             Spacer(Modifier.width(5.dp))
@@ -962,12 +984,16 @@ private fun <T> WidgetFilterMenu(
                 }
                 drawPath(
                     path = path,
-                    color = if (selected == null) TW.TextSecondary else TW.TextPrimary,
+                    color = labelColor,
                     style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
             }
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = TW.Surface,
+        ) {
             options.forEach { (value, optionLabel) ->
                 DropdownMenuItem(
                     text = { Text(optionLabel) },
@@ -1176,7 +1202,7 @@ private fun AppearancePane(
                 onCheckedChange = onShowSparklineChange,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = TW.Scrim,
-                    checkedTrackColor = TW.Accent,
+                    checkedTrackColor = TW.AccentFill,
                     checkedBorderColor = TW.Accent,
                     uncheckedThumbColor = TW.TextSecondary,
                     uncheckedTrackColor = TW.ChipFill,
@@ -1210,7 +1236,7 @@ private fun SaveBar(enabled: Boolean, onCancel: () -> Unit, onSave: () -> Unit) 
             modifier = Modifier
                 .height(TGDimens.FAB_H_DP.dp)
                 .clip(RoundedCornerShape(percent = 50))
-                .background(if (enabled) TW.Accent else TW.Outline)
+                .background(if (enabled) TW.AccentFill else TW.Outline)
                 .clickable(enabled = enabled, onClick = onSave)
                 .padding(horizontal = 24.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1259,16 +1285,16 @@ private data class ScrollRequestState(
  * so the bands land at the same heights on both sides.
  */
 private fun previewPair(sp: Float, color: Color) =
-    TWType.pair.copy(fontSize = sp.sp, lineHeight = (sp * LINE_FACTOR).sp, color = color)
+    WidgetPreviewType.pair.copy(fontSize = sp.sp, lineHeight = (sp * LINE_FACTOR).sp, color = color)
 
 private fun previewMeta(sp: Float, color: Color) =
-    TWType.meta.copy(fontSize = sp.sp, lineHeight = (sp * LINE_FACTOR).sp, color = color)
+    WidgetPreviewType.meta.copy(fontSize = sp.sp, lineHeight = (sp * LINE_FACTOR).sp, color = color)
 
 private fun previewPrice(sp: Float, color: Color) =
-    TWType.price.copy(fontSize = sp.sp, lineHeight = (sp * LINE_FACTOR).sp, color = color)
+    WidgetPreviewType.price.copy(fontSize = sp.sp, lineHeight = (sp * LINE_FACTOR).sp, color = color)
 
 private fun previewChange(sp: Float, color: Color) =
-    TWType.change.copy(fontSize = sp.sp, lineHeight = (sp * LINE_FACTOR).sp, color = color)
+    WidgetPreviewType.change.copy(fontSize = sp.sp, lineHeight = (sp * LINE_FACTOR).sp, color = color)
 
 private val CHECKER_DARK = Color(0xFF1A1B1B)
 private val CHECKER_LIGHT = Color(0xFF242525)

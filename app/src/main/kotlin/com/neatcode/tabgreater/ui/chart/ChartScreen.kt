@@ -59,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -186,6 +187,8 @@ fun ChartScreen(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val shareFailed = stringResource(R.string.chart_share_failed)
+    val shareBackground = TG.NavSurface.toArgb()
+    val shareTextColor = TG.TextSecondary.toArgb()
     // When the header is part of the picture (compact layout) its status-bar inset is not.
     val statusBarPx = WindowInsets.statusBars.getTop(density)
 
@@ -219,7 +222,12 @@ fun ChartScreen(
                 withFrameNanos { }
                 withFrameNanos { }
                 delay(SHARE_SETTLE_MS)
-                ChartShare.share(host, rect, state.key, state.settings.timeframe, marketLabel = state.pair)
+                ChartShare.share(
+                    host, rect, state.key, state.settings.timeframe,
+                    footerBackground = shareBackground,
+                    footerTextColor = shareTextColor,
+                    marketLabel = state.pair,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -690,6 +698,7 @@ private fun ChartStats(state: ChartUiState) {
 }
 
 /** [side] for a real quote, secondary grey for the `—` an exchange without a book leaves behind. */
+@Composable
 private fun String.sideColor(side: Color): Color = if (this == PriceFormat.NO_VALUE) TG.TextSecondary else side
 
 @Composable

@@ -55,7 +55,7 @@ fun TGPillButton(
             .height(TGDimens.FAB_H_DP.dp)
             .widthIn(min = TGDimens.FAB_W_DP.dp)
             .clip(PillShape)
-            .background(TG.Accent)
+            .background(TG.AccentFill)
             .clickable(onClick = onClick)
             .padding(start = 16.dp, end = 20.dp),
         horizontalArrangement = Arrangement.Center,

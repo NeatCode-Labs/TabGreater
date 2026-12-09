@@ -59,6 +59,25 @@ object TGColors {
     )
 }
 
+/** Daylight palette. Brand fills keep their original lime and dark foreground. */
+object TGLightColors {
+    const val BACKGROUND = 0xFFF4F6F4L
+    const val SURFACE = 0xFFFFFFFFL
+    const val NAV_SURFACE = 0xFFFFFFFFL
+    const val CHIP_FILL = 0xFFEBEFEBL
+    const val OUTLINE = 0xFF7C8780L
+    const val TEXT_PRIMARY = 0xFF19201CL
+    const val TEXT_SECONDARY = 0xFF424D46L
+    const val TEXT_TERTIARY = 0xFF58645DL
+    const val ACCENT = 0xFF396916L
+    const val NAV_PILL = 0xFFDCECD1L
+    const val UP = 0xFF246A43L
+    const val DOWN = 0xFFAA322CL
+    const val WARNING = 0xFF795300L
+    const val SCRIM = TGColors.SCRIM
+    const val ACCENT_FILL = TGColors.ACCENT
+}
+
 /** Geometry tokens (dp), reference frame 360 dp. */
 object TGDimens {
     const val TILE_ASPECT_SMALL = 2.02f

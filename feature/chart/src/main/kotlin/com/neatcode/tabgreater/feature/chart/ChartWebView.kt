@@ -16,7 +16,7 @@ import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.webkit.WebResourceErrorCompat
-import com.neatcode.tabgreater.core.model.TGColors
+import java.util.Locale
 
 /** Origin the asset loader serves the chart from; also the web-message listener's allow-list. */
 const val CHART_ORIGIN: String = "https://appassets.androidplatform.net"
@@ -27,17 +27,31 @@ const val CHART_URL: String = "$CHART_ORIGIN/assets/chart/index.html"
 /** Name of the injected bridge object; `chart.js` talks to `window.Native`. */
 private const val BRIDGE_OBJECT = "Native"
 
+/** The local page and the native surface use the same background from the host theme. */
+internal data class ChartAppearance(val isLight: Boolean, val backgroundArgb: Int) {
+    private val themeName = if (isLight) "light" else "dark"
+    private val rgb = "%06x".format(Locale.ROOT, backgroundArgb and 0xFFFFFF)
+
+    val initialUrl get() = "$CHART_URL#$themeName-$rgb"
+    val applyScript get() = "tg.setTheme('$themeName','#$rgb')"
+}
+
 internal enum class ChartWebViewSupport { SUPPORTED, UNSUPPORTED, UNAVAILABLE }
 
 /**
  * Builds the chart WebView: local assets only, no navigation, no cache, no zoom controls, and the
  * `Native` message listener installed **before** `loadUrl` so it exists at document start.
  *
- * `WebSettingsCompat.setForceDark` is deliberately not called — it is deprecated in webkit 1.17
- * and our CSS owns the theme anyway.
+ * The native surface and the page's first paint use the host theme. The URL fragment is local
+ * to the page and lets it apply the colours before the chart scripts are loaded.
  */
 @SuppressLint("SetJavaScriptEnabled")
-fun createChartWebView(context: Context, bridge: ChartBridge, debuggable: Boolean): WebView {
+private fun createChartWebView(
+    context: Context,
+    bridge: ChartBridge,
+    debuggable: Boolean,
+    appearance: ChartAppearance,
+): WebView {
     check(ChartWebViewCache.supportStatus() == ChartWebViewSupport.SUPPORTED) {
         "WebView message listener is not supported"
     }
@@ -53,7 +67,7 @@ fun createChartWebView(context: Context, bridge: ChartBridge, debuggable: Boolea
         webView.apply {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 
-        setBackgroundColor(TGColors.BACKGROUND.toInt()) // paint before the first frame: no white flash
+        setBackgroundColor(appearance.backgroundArgb)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         overScrollMode = View.OVER_SCROLL_NEVER
         isScrollbarFadingEnabled = false
@@ -112,7 +126,7 @@ fun createChartWebView(context: Context, bridge: ChartBridge, debuggable: Boolea
         }
 
         bridge.webView = this
-        loadUrl(CHART_URL)
+        loadUrl(appearance.initialUrl)
         }
     } catch (error: Exception) {
         (webView.parent as? ViewGroup)?.removeView(webView)
@@ -155,18 +169,25 @@ object ChartWebViewCache {
     }
 
     /** The cached WebView, created (and re-created after a renderer crash) on demand. */
-    fun obtain(context: Context, bridge: ChartBridge, debuggable: Boolean, visible: Boolean = true): Result<WebView> {
+    internal fun obtain(
+        context: Context,
+        bridge: ChartBridge,
+        debuggable: Boolean,
+        appearance: ChartAppearance,
+        visible: Boolean,
+    ): Result<WebView> {
         owner = bridge
         hostVisible = visible
         val existing = cached
         if (existing != null) {
             bridge.webView = existing
             (existing.parent as? ViewGroup)?.removeView(existing)
+            existing.setBackgroundColor(appearance.backgroundArgb)
             return Result.success(existing)
         }
         // Application context: the WebView outlives the activity that first showed it.
         return try {
-            Result.success(createChartWebView(context.applicationContext, bridge, debuggable).also { cached = it })
+            Result.success(createChartWebView(context.applicationContext, bridge, debuggable, appearance).also { cached = it })
         } catch (error: Exception) {
             Log.e(CHART_LOG_TAG, "WebView construction failed", error)
             detachBridge()

@@ -16,7 +16,6 @@ import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import com.neatcode.tabgreater.R
 import com.neatcode.tabgreater.core.model.MarketKey
-import com.neatcode.tabgreater.core.model.TGColors
 import com.neatcode.tabgreater.core.model.Timeframe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -99,6 +98,8 @@ internal object ChartShare {
         bounds: Rect,
         key: MarketKey,
         timeframe: Timeframe,
+        footerBackground: Int,
+        footerTextColor: Int,
         now: Long = System.currentTimeMillis(),
         zone: ZoneId = ZoneId.systemDefault(),
         marketLabel: String = key.pair,
@@ -114,7 +115,7 @@ internal object ChartShare {
         // is off the main thread; only the copy itself needs the UI looper.
         val file = withContext(Dispatchers.IO) {
             val branded = try {
-                brand(source = raw, density = density, left = appName, right = footer)
+                brand(raw, density, appName, footer, footerBackground, footerTextColor)
             } finally {
                 raw.recycle()
             }
@@ -158,18 +159,25 @@ internal object ChartShare {
      * Appends a 28 dp footer — app name left, market/timeframe/time right — in the toolbar colours,
      * so the shared picture says where it came from without a logo in the chart itself.
      */
-    private fun brand(source: Bitmap, density: Float, left: String, right: String): Bitmap {
+    private fun brand(
+        source: Bitmap,
+        density: Float,
+        left: String,
+        right: String,
+        background: Int,
+        textColor: Int,
+    ): Bitmap {
         val footer = (FOOTER_HEIGHT_DP * density + 0.5f).toInt()
         val padding = FOOTER_PADDING_DP * density
         val out = createBitmap(source.width, source.height + footer)
         val canvas = Canvas(out)
         canvas.drawBitmap(source, 0f, 0f, null)
 
-        val fill = Paint().apply { color = TGColors.NAV_SURFACE.toInt() }
+        val fill = Paint().apply { color = background }
         canvas.drawRect(0f, source.height.toFloat(), out.width.toFloat(), out.height.toFloat(), fill)
 
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = TGColors.TEXT_SECONDARY.toInt()
+            color = textColor
             textSize = FOOTER_TEXT_DP * density
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
         }

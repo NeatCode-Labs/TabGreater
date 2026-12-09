@@ -54,8 +54,8 @@ internal data class WidgetScheme(
  * Two decisions are worth spelling out:
  *
  * 1. **What "the background" is.** A translucent widget shows the launcher through it, so the
- *    colour is first composited over [TGColors.SCRIM]: the app is dark-only and this design assumes
- *    the dark wallpaper it was drawn for. That is also what keeps a very transparent yellow widget
+ *    colour is first composited over [TGColors.SCRIM]: the widget uses a dark wallpaper as its reference
+ *    when the actual launcher background is unknown. That is also what keeps a very transparent yellow widget
  *    on the white foreground instead of flipping it to black over a dark home screen.
  * 2. **Which foreground.** The one whose primary text has the higher contrast ratio, white winning
  *    a tie — no luminance threshold picked by eye, and no per-colour table to keep in step with

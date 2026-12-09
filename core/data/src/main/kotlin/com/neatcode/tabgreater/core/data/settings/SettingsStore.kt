@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -47,6 +48,9 @@ object WatchlistRefreshRates {
  * unit-tested with an in-memory fake; [SettingsStore] is the DataStore-backed implementation.
  */
 interface AppSettings {
+    val themeMode: Flow<ThemeMode>
+    suspend fun setThemeMode(mode: ThemeMode)
+
     /** The watchlist tab that was open last; `null` until the user picks one. */
     val selectedWatchlistId: Flow<Long?>
 
@@ -74,6 +78,12 @@ class SettingsStore(private val context: Context) : AppSettings {
         if (e is IOException) emit(emptyPreferences()) else throw e
     }
 
+    override val themeMode: Flow<ThemeMode> = data.map { ThemeMode.fromStorage(it[Keys.THEME_MODE]) }
+
+    override suspend fun setThemeMode(mode: ThemeMode) {
+        store.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
     override val selectedWatchlistId: Flow<Long?> = data.map { it[Keys.SELECTED_WATCHLIST] }
     override val shrinkZeros: Flow<Boolean> = data.map { it[Keys.SHRINK_ZEROS] ?: true }
     override val watchlistRefreshMs: Flow<Long> = data.map {
@@ -93,6 +103,7 @@ class SettingsStore(private val context: Context) : AppSettings {
     }
 
     private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
         val SELECTED_WATCHLIST = longPreferencesKey("selected_watchlist_id")
         val SHRINK_ZEROS = booleanPreferencesKey("shrink_zeros")
         val WATCHLIST_REFRESH_MS = longPreferencesKey("watchlist_refresh_ms")

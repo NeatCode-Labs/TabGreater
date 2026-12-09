@@ -1,10 +1,13 @@
 // Real vendored KLineChart + production host, with an offline, controllable native bridge.
 // Requires Playwright; see docs/BUILDING.md. No exchange or application data is contacted.
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
 const assets = path.resolve(__dirname, '../app/src/main/assets/chart');
+const html = readFileSync(path.join(assets, 'index.html'), 'utf8').replace(/<script src="[^"]+"><\/script>/g, '');
+const chartUrl = 'https://chart.fixture/index.html';
 const A = { exchange: 'gate', ticker: 'SPCX/USDT', instId: 'SPCX_USDT', pricePrecision: 2, volumePrecision: 2 };
 const B = { exchange: 'binance', ticker: 'BTC/USDT', instId: 'BTCUSDT', pricePrecision: 2, volumePrecision: 2 };
 const HOUR = { span: 1, unit: 'hour' };
@@ -55,13 +58,15 @@ function expectLinearMapping(snapshot, label) {
     `${label}: pixel-to-value conversion must use the same linear scale`);
 }
 
-async function fixture(browser) {
+async function fixture(browser, fragment = '') {
   const context = await browser.newContext({ viewport: { width: 400, height: 700 } });
   await context.route('**/*', route => route.abort());
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.setContent('<div id="chart" style="width:400px;height:700px"></div>');
+  // Use the real page for first paint, then load the scripts around the test bridge below.
+  await page.route(chartUrl, route => route.fulfill({ contentType: 'text/html', body: html }));
+  await page.goto(chartUrl + fragment);
   await page.evaluate(() => {
     window.requests = [];
     window.Native = {
@@ -113,6 +118,56 @@ async function fixture(browser) {
 }
 
 const tests = [
+  ['light first paint and cached theme switches preserve the chart session', async f => {
+    const palette = () => f.page.evaluate(() => {
+      const styles = testChart.getStyles();
+      return {
+        mode: document.documentElement.dataset.theme,
+        background: getComputedStyle(document.getElementById('chart')).backgroundColor,
+        axis: styles.yAxis.tickText.color,
+        up: styles.candle.bar.upColor,
+        down: styles.candle.bar.downColor,
+        draw: styles.overlay.line.color,
+        handleBorder: styles.overlay.point.borderColor,
+      };
+    });
+    const light = await palette();
+    assert.deepEqual(light, {
+      mode: 'light', background: 'rgb(244, 246, 244)', axis: '#424D46', up: '#246A43',
+      down: '#AA322C', draw: '#225E86', handleBorder: '#f4f6f4',
+    });
+
+    const series = bars(166.77);
+    await loadBars(f, { ...A, displayLabel: 'Stock · USDT' }, series);
+    const drawingId = await f.page.evaluate(({ symbol, timestamp }) => {
+      tg.setCandleType('ohlc');
+      tg.setIndicators([{ name: 'VOL', calcParams: [5, 10, 20], pane: 'sub' }]);
+      tg.setDrawings({ ...symbol, drawings: [
+        { name: 'simpleAnnotation', text: 'Price', points: [{ timestamp, value: 166.77 }] },
+      ] });
+      return testChart.getOverlays()[0].id;
+    }, { symbol: A, timestamp: series[1].timestamp });
+
+    const requestsBefore = await f.requests('getBars');
+    await f.page.evaluate(() => tg.setTheme('dark', '#141515'));
+    const dark = await palette();
+    assert.deepEqual(dark, {
+      mode: 'dark', background: 'rgb(20, 21, 21)', axis: '#B0B0B0', up: '#6FA26F',
+      down: '#D9655E', draw: '#5BB8F0', handleBorder: '#141515',
+    });
+    await f.page.evaluate(() => tg.setTheme('light', '#fafbf9'));
+    assert.deepEqual(await palette(), { ...light, background: 'rgb(250, 251, 249)', handleBorder: '#fafbf9' });
+    assert.deepEqual(await f.requests('getBars'), requestsBefore);
+    assert.deepEqual(await f.data(), series);
+    assert.deepEqual(await f.page.evaluate(() => {
+      const styles = testChart.getStyles();
+      const drawing = testChart.getOverlays()[0];
+      const arrow = drawing.createPointFigures({ overlay: drawing, coordinates: [{ x: 100, y: 120 }] })
+        .find(figure => figure.type === 'polygon');
+      return [styles.candle.type, styles.candle.tooltip.title.template, testChart.getIndicators()[0].name,
+        drawing.id, arrow.styles.color];
+    }), ['ohlc', 'Stock · USDT · 1H', 'VOL', drawingId, light.draw]);
+  }, '#light-f4f6f4'],
   ['offline market switch clears the previous market immediately and during retry', async f => {
     await f.load();
     const request = await f.swap(B);
@@ -405,8 +460,8 @@ const tests = [
   const browser = await chromium.launch({ headless: true, ...(process.env.CHART_TEST_CHANNEL ? { channel: process.env.CHART_TEST_CHANNEL } : {}) });
   let failed = 0;
   try {
-    for (const [name, run] of tests) {
-      const f = await fixture(browser);
+    for (const [name, run, fragment] of tests) {
+      const f = await fixture(browser, fragment);
       try { await run(f); console.log(`PASS ${name}`); }
       catch (error) { failed++; console.error(`FAIL ${name}\n${error.stack}`); }
       finally { await f.close(); }

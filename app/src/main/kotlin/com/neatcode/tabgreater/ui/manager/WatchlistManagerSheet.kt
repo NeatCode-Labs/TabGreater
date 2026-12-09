@@ -353,7 +353,7 @@ private fun SubmitButton(enabled: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .size(SUBMIT_BUTTON)
             .clip(CircleShape)
-            .background(if (enabled) TG.Accent else TG.Outline)
+            .background(if (enabled) TG.AccentFill else TG.Outline)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -448,8 +448,8 @@ private fun DeleteBackground() {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         val label = stringResource(R.string.cd_delete_watchlist)
-        Icon(Icons.Outlined.Delete, contentDescription = label, tint = TG.TextPrimary, modifier = Modifier.size(20.dp))
-        Icon(Icons.Outlined.Delete, contentDescription = null, tint = TG.TextPrimary, modifier = Modifier.size(20.dp))
+        Icon(Icons.Outlined.Delete, contentDescription = label, tint = TG.OnEmphasis, modifier = Modifier.size(20.dp))
+        Icon(Icons.Outlined.Delete, contentDescription = null, tint = TG.OnEmphasis, modifier = Modifier.size(20.dp))
     }
 }
 

@@ -2,6 +2,7 @@ package com.neatcode.tabgreater.ui.settings
 
 import android.app.Application
 import app.cash.turbine.test
+import com.neatcode.tabgreater.core.data.settings.ThemeMode
 import com.neatcode.tabgreater.core.live.LiveDiagnosticsState
 import com.neatcode.tabgreater.core.live.TickerMode
 import com.neatcode.tabgreater.core.live.Transport
@@ -55,6 +56,25 @@ class SettingsViewModelTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `a missing or unknown theme keeps the original dark appearance`() {
+        assertEquals(ThemeMode.DARK, ThemeMode.fromStorage(null))
+        assertEquals(ThemeMode.DARK, ThemeMode.fromStorage("unknown"))
+        for (mode in ThemeMode.entries) assertEquals(mode, ThemeMode.fromStorage(mode.name))
+    }
+
+    @Test
+    fun `only System follows changes in Android appearance`() = settingsTest { viewModel ->
+        assertEquals(ThemeMode.DARK, viewModel.uiState.value.themeMode)
+        for (mode in ThemeMode.entries) {
+            viewModel.setThemeMode(mode)
+            val selected = viewModel.uiState.value.themeMode
+            assertEquals(mode, selected)
+            assertEquals(mode == ThemeMode.DARK, selected.isDark(systemDark = false))
+            assertEquals(mode != ThemeMode.LIGHT, selected.isDark(systemDark = true))
+        }
     }
 
     @Test

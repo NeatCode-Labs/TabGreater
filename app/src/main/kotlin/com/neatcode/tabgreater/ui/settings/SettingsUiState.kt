@@ -1,5 +1,6 @@
 package com.neatcode.tabgreater.ui.settings
 
+import com.neatcode.tabgreater.core.data.settings.ThemeMode
 import com.neatcode.tabgreater.core.data.settings.WatchlistRefreshRates
 import com.neatcode.tabgreater.core.live.LiveDiagnosticsState
 import com.neatcode.tabgreater.core.live.LiveSettingsValues
@@ -30,6 +31,7 @@ data class PendingImport(
  *   running — which is exactly when the user is most likely to be fixing this.
  */
 data class SettingsUiState(
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val shrinkZeros: Boolean = true,
     val watchlistRefreshMs: Long = WatchlistRefreshRates.DEFAULT,
     val busy: Boolean = false,

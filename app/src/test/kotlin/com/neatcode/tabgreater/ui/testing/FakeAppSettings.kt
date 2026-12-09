@@ -1,6 +1,7 @@
 package com.neatcode.tabgreater.ui.testing
 
 import com.neatcode.tabgreater.core.data.settings.AppSettings
+import com.neatcode.tabgreater.core.data.settings.ThemeMode
 import com.neatcode.tabgreater.core.data.settings.WatchlistRefreshRates
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,6 +12,10 @@ class FakeAppSettings(
     shrinkZeros: Boolean = true,
     watchlistRefreshMs: Long = WatchlistRefreshRates.DEFAULT,
 ) : AppSettings {
+
+    private val appearance = MutableStateFlow(ThemeMode.DARK)
+    override val themeMode: Flow<ThemeMode> = appearance
+    override suspend fun setThemeMode(mode: ThemeMode) { appearance.value = mode }
 
     private val selected = MutableStateFlow(selectedWatchlistId)
     private val shrink = MutableStateFlow(shrinkZeros)

@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neatcode.tabgreater.core.data.repo.WatchlistRepository
 import com.neatcode.tabgreater.core.data.settings.AppSettings
+import com.neatcode.tabgreater.core.data.settings.ThemeMode
 import com.neatcode.tabgreater.core.live.LiveDiagnosticsState
 import com.neatcode.tabgreater.core.live.LiveSettings
 import com.neatcode.tabgreater.core.live.WidgetRefresh
@@ -73,13 +74,14 @@ class SettingsViewModel(
     val events: Flow<SettingsEvent> = eventChannel.receiveAsFlow()
 
     val uiState: StateFlow<SettingsUiState> = combine(
-        combine(settings.shrinkZeros, settings.watchlistRefreshMs) { shrink, rate -> shrink to rate },
+        combine(settings.shrinkZeros, settings.watchlistRefreshMs, settings.themeMode, ::Triple),
         busy,
         pendingImport,
         liveSettings.values,
         combine(diagnostics, batteryAllowlisted) { diag, allowlisted -> diag to allowlisted },
-    ) { (shrinkZeros, refreshMs), isBusy, pending, live, (diag, allowlisted) ->
+    ) { (shrinkZeros, refreshMs, themeMode), isBusy, pending, live, (diag, allowlisted) ->
         SettingsUiState(
+            themeMode = themeMode,
             shrinkZeros = shrinkZeros,
             watchlistRefreshMs = refreshMs,
             busy = isBusy,
@@ -89,6 +91,10 @@ class SettingsViewModel(
             batteryUnrestricted = allowlisted || diag.ignoringBatteryOptimizations,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), SettingsUiState())
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { settings.setThemeMode(mode) }
+    }
 
     fun setShrinkZeros(enabled: Boolean) {
         viewModelScope.launch { settings.setShrinkZeros(enabled) }

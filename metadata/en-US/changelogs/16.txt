@@ -1,0 +1,3 @@
+Choose Dark, Light or System in Settings → Display → Theme.
+• Dark stays the default on new installs and upgrades. System follows Android’s appearance.
+• The watchlist, full chart, chart image exports and widget setup use your chosen theme.

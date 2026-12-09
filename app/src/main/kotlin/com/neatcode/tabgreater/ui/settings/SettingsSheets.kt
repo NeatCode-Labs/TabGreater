@@ -1,18 +1,51 @@
 package com.neatcode.tabgreater.ui.settings
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.neatcode.tabgreater.R
+import com.neatcode.tabgreater.core.data.settings.ThemeMode
 import com.neatcode.tabgreater.core.data.settings.WatchlistRefreshRates
 import com.neatcode.tabgreater.core.live.WidgetRefresh
 import com.neatcode.tabgreater.ui.components.TGBottomSheet
 import com.neatcode.tabgreater.ui.components.TGSheetOption
 import com.neatcode.tabgreater.ui.watchlist.rememberSheetDismiss
 
-/** Which cadence sheet is on screen; `NONE` means neither. */
-enum class RefreshSheet { NONE, WATCHLIST, WIDGET }
+internal enum class SettingsSheet { NONE, THEME, WATCHLIST, WIDGET }
+
+internal fun themeLabel(mode: ThemeMode): Int = when (mode) {
+    ThemeMode.DARK -> R.string.settings_theme_dark
+    ThemeMode.LIGHT -> R.string.settings_theme_light
+    ThemeMode.SYSTEM -> R.string.settings_theme_system
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ThemeSheet(current: ThemeMode, onPick: (ThemeMode) -> Unit, onDismiss: () -> Unit) {
+    val sheetState = rememberModalBottomSheetState()
+    val dismiss = rememberSheetDismiss(sheetState)
+    TGBottomSheet(onDismiss = onDismiss, title = stringResource(R.string.settings_theme), sheetState = sheetState) {
+        ThemeMode.entries.forEach { option ->
+            TGSheetOption(
+                modifier = Modifier.heightIn(min = 48.dp).semantics {
+                    role = Role.RadioButton
+                    selected = option == current
+                },
+                label = stringResource(themeLabel(option)),
+                checked = option == current,
+                onClick = { dismiss { onPick(option) } },
+            )
+        }
+    }
+}
 
 /**
  * "Watchlist refresh rate": how often the tiles and the chart header are allowed to redraw. It is

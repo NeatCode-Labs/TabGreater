@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,7 +77,11 @@ fun TGAppBar(modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = 
         Image(
             painter = painterResource(R.drawable.ic_brand_glyph),
             contentDescription = null,
-            modifier = Modifier.height(BrandGlyphHeight),
+            modifier = Modifier.height(BrandGlyphHeight).then(
+                if (TG.dark) Modifier else Modifier
+                    .background(TG.Scrim, RoundedCornerShape(4.dp))
+                    .padding(2.dp),
+            ),
         )
         Spacer(Modifier.width(10.dp))
         Text(

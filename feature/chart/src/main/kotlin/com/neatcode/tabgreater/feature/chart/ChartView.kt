@@ -3,6 +3,7 @@ package com.neatcode.tabgreater.feature.chart
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.os.SystemClock
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -14,6 +15,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -120,8 +123,10 @@ private fun ChartCanvas(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val initiallyVisible = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    val background = MaterialTheme.colorScheme.background
+    val appearance = remember(background) { ChartAppearance(background.luminance() > 0.5f, background.toArgb()) }
     val webViewResult = remember {
-        ChartWebViewCache.obtain(context, bridge, debuggable, initiallyVisible)
+        ChartWebViewCache.obtain(context, bridge, debuggable, appearance, initiallyVisible)
     }
     val webView = webViewResult.getOrNull()
     if (webView == null) {
@@ -135,6 +140,7 @@ private fun ChartCanvas(
     var size by remember { mutableStateOf(IntSize.Zero) }
     // Read by the market effect without restarting it: restored drawings take the current magnet.
     val currentMagnet by rememberUpdatedState(magnetMode)
+    val currentAppearance by rememberUpdatedState(appearance)
 
     AndroidView(
         factory = { webView },
@@ -180,6 +186,7 @@ private fun ChartCanvas(
                 // The page first flushes outgoing drawings, then adopts these ownership tokens for
                 // every ensuing RPC, state notice and live-bar subscription.
                 val script = "(function(){if(!window.tg||typeof tg.setMarket!=='function')return false;" +
+                    "${currentAppearance.applyScript};" +
                     "return tg.setMarket($symbol,$period,$label,$hostToken,$targetToken)===true;})()"
                 if (!webView.evalAwait(script)) {
                     ChartWebViewCache.onStartupFailure(webView, hostToken, targetToken, pageToken)
@@ -195,6 +202,12 @@ private fun ChartCanvas(
                 remainingMs = (remainingMs - spent).coerceAtLeast(0L)
             }
         }
+    }
+    // Apply to a reused page and handle preference changes without restarting its market session.
+    LaunchedEffect(appearance, webView, hostToken) {
+        if (!bridge.isCurrentHost(hostToken)) return@LaunchedEffect
+        webView.setBackgroundColor(appearance.backgroundArgb)
+        webView.eval("window.tg&&${appearance.applyScript}")
     }
     LaunchedEffect(indicators, booted) {
         if (!booted) return@LaunchedEffect

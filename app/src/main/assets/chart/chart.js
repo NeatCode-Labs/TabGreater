@@ -32,6 +32,7 @@
   var clearSeriesOnSwap = false;            // old bars cannot belong to a different target
   var sub = null;                           // { gen: n, callback: fn }
   var candleType = 'candle_solid';
+  var marketTitle = '{ticker} · {period}';
 
   /* ------------------------------------------------------------------ RPC */
 
@@ -135,8 +136,7 @@
 
   /* --------------------------------------------------------------- theme */
 
-  var THEME = {
-    background:  '#141515',
+  var DARK_THEME = {
     up:          '#6FA26F',
     down:        '#D9655E',
     volUp:       '#283D29',
@@ -148,6 +148,12 @@
     lastTag:     '#73A973',
     crosshair:   '#8B95A5',
     crosshairBg: '#2C2D2F',
+    separatorActive: 'rgba(139,149,165,0.12)',
+    areaTop:     'rgba(111,162,111,0.01)',
+    areaBottom:  'rgba(111,162,111,0.28)',
+    areaRipple:  'rgba(111,162,111,0.30)',
+    sarUp:       'rgba(45, 192, 142, 0.7)',
+    sarDown:     'rgba(249, 40, 85, 0.7)',
     lines: ['#53A8B0', '#FCCD0B', '#FF9E99', '#5856D6', '#FAA426'],
     draw:        '#5BB8F0',                 // user drawings: the palette's sky blue
     drawFill:    'rgba(91,184,240,0.15)',   // the same blue at 15 % for filled shapes
@@ -155,7 +161,45 @@
     drawTextBg:  '#2C2D2F'
   };
 
+  var LIGHT_THEME = {
+    up:          '#246A43',
+    down:        '#AA322C',
+    volUp:       '#477758',
+    volDown:     '#AA665D',
+    grid:        '#D1D8D2',
+    axisLine:    '#A3AEA4',
+    axisText:    '#424D46',
+    text:        '#19201C',
+    lastTag:     '#246A43',
+    crosshair:   '#58645D',
+    crosshairBg: '#2C3830',
+    separatorActive: 'rgba(88,100,93,0.18)',
+    areaTop:     'rgba(36,106,67,0.01)',
+    areaBottom:  'rgba(36,106,67,0.24)',
+    areaRipple:  'rgba(36,106,67,0.30)',
+    sarUp:       '#246A43',
+    sarDown:     '#AA322C',
+    lines: ['#185D72', '#7C5200', '#8F3863', '#473D93', '#955020'],
+    draw:        '#225E86',
+    drawFill:    'rgba(34,94,134,0.15)',
+    drawText:    '#FFFFFF',
+    drawTextBg:  '#29465A'
+  };
+
+  var root = document.documentElement;
+  var theme = root.dataset.theme === 'light' ? LIGHT_THEME : DARK_THEME;
+
+  function setTheme(mode, background) {
+    if ((mode !== 'light' && mode !== 'dark') || !/^#[0-9a-f]{6}$/.test(background)) { return; }
+    if (root.dataset.theme === mode && root.style.getPropertyValue('--chart-background') === background) { return; }
+    root.dataset.theme = mode;
+    root.style.setProperty('--chart-background', background);
+    theme = mode === 'light' ? LIGHT_THEME : DARK_THEME;
+    if (chart !== null) { chart.setStyles(buildStyles(theme)); }
+  }
+
   function buildStyles(t) {
+    var background = getComputedStyle(root).getPropertyValue('--chart-background').trim();
     return {
       grid: {
         show: true,
@@ -173,10 +217,10 @@
         area: {
           lineSize: 2, lineColor: t.up, value: 'close', smooth: false,
           backgroundColor: [
-            { offset: 0, color: 'rgba(111,162,111,0.01)' },
-            { offset: 1, color: 'rgba(111,162,111,0.28)' }
+            { offset: 0, color: t.areaTop },
+            { offset: 1, color: t.areaBottom }
           ],
-          point: { show: false, color: t.up, radius: 4, rippleColor: 'rgba(111,162,111,0.30)', rippleRadius: 8, animation: false, animationDuration: 0 }
+          point: { show: false, color: t.up, radius: 4, rippleColor: t.areaRipple, rippleRadius: 8, animation: false, animationDuration: 0 }
         },
         priceMark: {
           show: true,
@@ -197,7 +241,7 @@
           offsetLeft: 8, offsetTop: 6, offsetRight: 8, offsetBottom: 6,
           title:  { show: true, size: 11, family: FAM, weight: 'normal', color: t.axisText,
                     marginLeft: 8, marginTop: 6, marginRight: 8, marginBottom: 2,
-                    template: '{ticker} · {period}' },
+                     template: marketTitle },
           // 10 px with tight margins so O/H/L/C still fits on ONE row at 360 dp with six-figure
           // prices — drawStandardTooltipLegends wraps to a second row as soon as it does not.
           legend: { size: 10, family: FAM, weight: 'normal', color: t.text,
@@ -212,6 +256,8 @@
         ohlc: { compareRule: 'current_open', upColor: t.volUp, downColor: t.volDown, noChangeColor: t.axisText },
         bars: [ { style: 'fill', borderStyle: 'solid', borderSize: 1, borderDashedValue: [2, 2],
                   upColor: t.volUp, downColor: t.volDown, noChangeColor: t.axisText } ],
+        circles: [ { style: 'fill', borderStyle: 'solid', borderSize: 1, borderDashedValue: [2, 2],
+                      upColor: t.sarUp, downColor: t.sarDown, noChangeColor: '#76808F' } ],
         lines: t.lines.map(function (c) {
           return { style: 'solid', smooth: false, size: 1, dashedValue: [2, 2], color: c };
         }),
@@ -240,7 +286,7 @@
         tickText: { show: true, color: t.axisText, size: 10, family: FAM, weight: 'normal',
                     marginStart: 6, marginEnd: 6 }
       },
-      separator: { size: 1, color: t.axisLine, fill: true, activeBackgroundColor: 'rgba(139,149,165,0.12)' },
+      separator: { size: 1, color: t.axisLine, fill: true, activeBackgroundColor: t.separatorActive },
       crosshair: {
         show: true,
         horizontal: {
@@ -263,14 +309,14 @@
       },
       /* Every key of the v10 OverlayStyle default (getDefaultOverlayStyle, vendor/klinecharts.js
          11746–11819: point 11769, line 11779, rect 11786, polygon 11795, circle 11803, arc 11811,
-         text 11749/11817), re-themed for the dark chart. OverlayView.drawFigures (8949) merges
+         text 11749/11817), with the active chart palette. OverlayView.drawFigures (8949) merges
          these under each template's own `styles` and each figure's `styles` (8960), so a
          template only has to name what differs (e.g. style: 'dashed' / 'stroke_fill').
          Point handles (drawDefaultFigures 8991) double as touch targets: radius + border = 8 px. */
       overlay: {
         point: {
-          color: t.draw, borderColor: t.background, borderSize: 2, radius: 6,
-          activeColor: t.draw, activeBorderColor: t.background, activeBorderSize: 2, activeRadius: 6
+          color: t.draw, borderColor: background, borderSize: 2, radius: 6,
+          activeColor: t.draw, activeBorderColor: background, activeBorderSize: 2, activeRadius: 6
         },
         line:    { style: 'solid', smooth: false, color: t.draw, size: 1, dashedValue: [4, 3] },
         rect:    { style: 'fill', color: t.drawFill, borderColor: t.draw, borderSize: 1, borderRadius: 0,
@@ -404,7 +450,7 @@
       if (typeof v === 'number' && isFinite(v)) {
         text = ind.shouldFormatBigNumber ? formatCompact(v) : formatPrice(v, ind.precision);
       }
-      legends.push({ title: { text: fig.title, color: THEME.text }, value: { text: text, color: THEME.text } });
+      legends.push({ title: { text: fig.title, color: theme.text }, value: { text: text, color: theme.text } });
     });
     return {
       name: ind.shortName,
@@ -749,6 +795,10 @@
         if (!f) { return; }
         var hittable = f.ignoreEvent !== true;
         if (f.type === 'text' && EDGE_LABEL_TOOLS[name]) { f = clearOfLegend(f, params.bounding); }
+        if (f.type === 'polygon' && name === 'simpleAnnotation') {
+          // Keep the solid arrowhead in the current theme, including restored and active drawings.
+          f.styles = Object.assign({}, f.styles, { color: theme.draw });
+        }
         if (hittable && !selected) {
           var copy = {}, k;
           for (k in f) { if (Object.prototype.hasOwnProperty.call(f, k)) { copy[k] = f[k]; } }
@@ -965,9 +1015,6 @@
     if (TEXT_TOOLS[name]) {
       create.needDefaultPointFigure = true;            // a draggable anchor once selected
       create.extendData = spec !== null ? spec.text : null;
-    }
-    if (name === 'simpleAnnotation') {
-      create.styles = { polygon: { color: THEME.draw } };   // the arrow head is solid, not a 15 % fill
     }
     if (spec !== null) { create.points = spec.points; }
     return chart.createOverlay(create);
@@ -1241,7 +1288,7 @@
   function boot() {
     chart = K.init('chart', {
       locale: 'en-US',
-      styles: buildStyles(THEME),
+      styles: buildStyles(theme),
       zoomAnchor: 'last_bar',
       layout: {
         barSpaceLimit: { min: 2, max: 40 },
@@ -1274,6 +1321,8 @@
   /* -------------------------------------------------------- public API  */
 
   var tg = {
+    setTheme: setTheme,
+
     /**
      * Swap symbol and period atomically: only ONE getBars('init') hits the network.
      * Never call setSymbol/setPeriod back to back from Kotlin.
@@ -1292,9 +1341,8 @@
       clearSeriesOnSwap = !oldSymbol || !oldPeriod ||
         oldSymbol.exchange !== sym.exchange || oldSymbol.ticker !== sym.ticker ||
         oldSymbol.instId !== sym.instId || oldPeriod.span !== p.span || oldPeriod.type !== p.unit;
-      chart.setStyles({ candle: { tooltip: { title: {
-        template: (sym.displayLabel || '{ticker}') + ' · ' + (label || '{period}')
-      } } } });
+      marketTitle = (sym.displayLabel || '{ticker}') + ' · ' + (label || '{period}');
+      chart.setStyles({ candle: { tooltip: { title: { template: marketTitle } } } });
       loaderMuted = true;
       try {
         chart.setPeriod({ span: p.span, type: p.unit });  // clears only when the target differs

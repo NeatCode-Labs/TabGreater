@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -108,7 +109,7 @@ private fun Context.copyMoneroAddress() {
  * Monospace so the address can be compared character by character against the wallet that
  * receives it; everything but the family stays on the token scale.
  */
-private val MoneroStyle = TGType.listSubtitle.copy(
+private val MoneroStyle: TextStyle @Composable get() = TGType.listSubtitle.copy(
     fontFamily = FontFamily.Monospace,
     fontSize = 11.sp,
     lineHeight = 15.sp,

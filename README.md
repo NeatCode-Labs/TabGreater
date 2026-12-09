@@ -70,7 +70,8 @@ exchanges directly: there is no backend, no account and nothing is collected.
   refreshed daily).
 - **Market search** — browse by name, symbol, instrument type and source in "+ Add pair" and widget setup. Scroll for more results.
 - **Sources** — Binance, Gate.io, Kraken, KuCoin and MEXC spot markets, plus Hyperliquid spot, perpetual and outcome markets.
-- **Dark theme**, en-US number formatting, "shrink zeros" for sub-cent prices
+- **Dark, Light and System themes** in Settings → Display → Theme. Dark is the default.
+- **Number formatting** uses en-US conventions, "shrink zeros" for sub-cent prices
   (`0.0₄123`).
 
 ## Screenshots

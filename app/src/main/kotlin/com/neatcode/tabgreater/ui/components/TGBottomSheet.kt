@@ -171,13 +171,14 @@ fun TGSheetOption(
     label: String,
     checked: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     leadingIcon: ImageVector? = null,
     trailingText: String? = null,
     supportingText: String? = null,
     enabled: Boolean = true,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(if (supportingText != null) OptionHeightWithSupport else OptionHeight)
             .clickable(enabled = enabled, onClick = onClick)
