@@ -367,7 +367,8 @@ class KuCoinAdapter(
             ?: throw ExchangeHttpException(id, HTTP_OK, "KuCoin bullet-public returned no instance server")
         negotiatedPingIntervalMs = server.pingInterval ?: DEFAULT_PING_INTERVAL_MS
         val separator = if (server.endpoint.contains('?')) '&' else '?'
-        val token = URLEncoder.encode(bullet.token, StandardCharsets.UTF_8)
+        // The Charset overload requires Android 13. The name overload also works on API 26–32.
+        val token = URLEncoder.encode(bullet.token, StandardCharsets.UTF_8.name())
         return "${server.endpoint}$separator$PARAM_TOKEN=$token&$PARAM_CONNECT_ID=${UUID.randomUUID()}"
     }
 

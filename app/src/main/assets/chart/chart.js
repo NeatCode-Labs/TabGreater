@@ -1820,10 +1820,18 @@
     });
     chart.overrideXAxis({ name: 'tg_time' });
     chart.setDataLoader(dataLoader);
-    // The WebView can also resize before Compose delivers onSizeChanged.
+    // The WebView can resize before Compose delivers onSizeChanged. The engine's
+    // observer waits a frame, so an index opened during rotation could be fitted
+    // to the old width and put the initial cursor before the first sample.
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(function (entries) {
-        fitPanes(Math.floor(entries[0].contentRect.height));
+        if (!chart) return;
+        var rect = entries[0].contentRect, size = chart.getSize();
+        var width = Math.floor(rect.width), height = Math.floor(rect.height);
+        if (width <= 0 || height <= 0) return;
+        fitPanes(height);
+        if (size.width !== width || size.height !== height) chart.resize();
+        fitLayout();
       }).observe(document.getElementById('chart'));
     }
     // The `log` / `auto` pills are a Compose overlay in the canvas' lower-right corner: 8 dp from

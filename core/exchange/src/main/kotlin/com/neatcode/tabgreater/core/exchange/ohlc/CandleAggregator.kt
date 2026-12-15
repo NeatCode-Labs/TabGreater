@@ -3,7 +3,6 @@ package com.neatcode.tabgreater.core.exchange.ohlc
 import com.neatcode.tabgreater.core.model.Candle
 import com.neatcode.tabgreater.core.model.Timeframe
 import java.time.DayOfWeek
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.temporal.TemporalAdjusters
@@ -21,11 +20,11 @@ object CandleAggregator {
     /** Start (epoch millis, UTC) of the [timeframe] bucket that contains [timeMillis]. */
     fun bucketStart(timeMillis: Long, timeframe: Timeframe): Long = when (timeframe) {
         Timeframe.W1 -> {
-            val day = LocalDate.ofInstant(Instant.ofEpochMilli(timeMillis), ZoneOffset.UTC)
+            val day = utcDate(timeMillis)
             day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toEpochMillis()
         }
 
-        Timeframe.MN1 -> LocalDate.ofInstant(Instant.ofEpochMilli(timeMillis), ZoneOffset.UTC)
+        Timeframe.MN1 -> utcDate(timeMillis)
             .withDayOfMonth(1)
             .toEpochMillis()
 
@@ -35,7 +34,7 @@ object CandleAggregator {
     /** Start of the bucket that follows the one beginning at [bucketStart]. */
     fun nextBucketStart(bucketStart: Long, timeframe: Timeframe): Long = when (timeframe) {
         Timeframe.W1 -> bucketStart + timeframe.millis
-        Timeframe.MN1 -> LocalDate.ofInstant(Instant.ofEpochMilli(bucketStart), ZoneOffset.UTC)
+        Timeframe.MN1 -> utcDate(bucketStart)
             .plusMonths(1)
             .toEpochMillis()
 
@@ -115,6 +114,9 @@ object CandleAggregator {
         Timeframe.W1 -> Timeframe.W1.seconds % source.seconds == 0L && source != Timeframe.MN1
         else -> target.seconds % source.seconds == 0L
     }
+
+    // LocalDate.ofInstant requires API 34. Floor division also handles dates before 1970.
+    private fun utcDate(millis: Long): LocalDate = LocalDate.ofEpochDay(Math.floorDiv(millis, Timeframe.D1.millis))
 
     private fun LocalDate.toEpochMillis(): Long = atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 }

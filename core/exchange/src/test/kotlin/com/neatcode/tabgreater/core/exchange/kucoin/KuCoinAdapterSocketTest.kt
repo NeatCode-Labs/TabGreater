@@ -397,7 +397,7 @@ class KuCoinAdapterSocketTest {
         /** RFC 6455 normal closure, used by the test server to hang up. */
         const val NORMAL_CLOSURE = 1000
 
-        const val TOKEN = "2neAiuYv-bullet-token"
+        const val TOKEN = "test+token/with=reserved&chars%# ž"
 
         const val CANDLES_UPDATE = "trade.candles.update"
         const val CANDLES_ADD = "trade.candles.add"

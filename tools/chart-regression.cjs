@@ -295,6 +295,33 @@ const tests = [
     await page.evaluate(()=>testChart.setBarSpace(22));
     assert.equal(await resize(360,447),22);
   }],
+  ['index drawing uses the resized WebView even before the native resize callback', async f => {
+    const page = f.page;
+    const samples = indexSamples('week', 40);
+    await f.index(INDEX, 'week', samples);
+    // Keep the height fixed. The WebView can grow before Compose calls tg.resize().
+    await page.setViewportSize({width:840, height:700});
+    await paint(page);
+    await paint(page);
+    const point = await page.evaluate(() => {
+      tg.startDrawing('segment', true);
+      return testChart.getOverlays({groupId:'tg'})[0].points[0];
+    });
+    assert.ok(point.dataIndex >= 0 && point.dataIndex < samples.length, 'the first point must land on the series');
+    assert.equal(point.timestamp, samples[point.dataIndex].timestamp);
+    await page.setViewportSize({width:360, height:700});
+    await paint(page);
+    await paint(page);
+    const result = await page.evaluate(() => {
+      const current = testChart.getOverlays({groupId:'tg'})[0].points[0];
+      const cursor = testChart.getChartStore().getCrosshair();
+      const expected = testChart.convertToPixel(current, {paneId:'candle_pane'});
+      return {current, x:cursor.x, y:cursor.y, expected};
+    });
+    assert.deepEqual(result.current, point);
+    near(result.x, result.expected.x, 0.5, 'the cursor must follow the same date');
+    near(result.y, result.expected.y, 0.5, 'the cursor must follow the same price');
+  }],
   ['the shared renderer restores the trading chart and never reuses an index drawing or settings', async f => {
     const page=f.page;
     await f.load(B);
