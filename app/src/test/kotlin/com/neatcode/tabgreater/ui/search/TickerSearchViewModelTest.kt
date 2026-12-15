@@ -1,5 +1,6 @@
 package com.neatcode.tabgreater.ui.search
 
+import com.neatcode.tabgreater.R
 import com.neatcode.tabgreater.core.data.popular.CachedPopularPairs
 import com.neatcode.tabgreater.core.data.popular.DEFAULT_POPULAR_PAIRS
 import com.neatcode.tabgreater.core.data.popular.PopularPairsCache
@@ -71,6 +72,30 @@ class TickerSearchViewModelTest {
         assertFalse(viewModel.uiState.value.hasMore)
         assertEquals((0..12).map { it * PAGE_SIZE }, markets.searchPageRequests.map { it.offset }.distinct())
         assertEquals(650, viewModel.uiState.value.results.map { it.key }.toSet().size)
+    }
+
+    @Test
+    fun `empty cache waits for the catalogue and its new first page before reporting no markets`() = runTest(dispatcher) {
+        val refresh = CompletableDeferred<Unit>()
+        val recheck = CompletableDeferred<Unit>()
+        listId = watchlists.seed("Main")
+        markets.onRefreshAll = { refresh.await() }
+        markets.onSearchPage = { if (refresh.isCompleted) recheck.await() }
+        val viewModel = TickerSearchViewModel(listId, markets, watchlists, popularPairs)
+        val states = mutableListOf<TickerSearchUiState>()
+        backgroundScope.launch { viewModel.uiState.collect { states.add(it) } }
+        runCurrent()
+        assertEquals(R.string.search_loading, states.last().emptyMessage())
+        assertEquals(R.string.search_loading, states.last().copy(query = "BTC").emptyMessage())
+        refresh.complete(Unit)
+        runCurrent()
+        assertTrue(states.last().pending)
+        assertTrue(states.all { it.loading || it.pending })
+        recheck.complete(Unit)
+        runCurrent()
+        assertFalse(states.last().pending)
+        assertEquals(R.string.search_hint, states.last().emptyMessage())
+        assertEquals(R.string.search_no_match, states.last().copy(query = "BTC").emptyMessage())
     }
 
     @Test
@@ -183,6 +208,7 @@ class TickerSearchViewModelTest {
 
         assertTrue(viewModel.uiState.value.pageError)
         assertTrue(viewModel.uiState.value.results.isEmpty())
+        assertEquals(R.string.search_failed, viewModel.uiState.value.emptyMessage())
         assertFalse(viewModel.uiState.value.pending)
 
         viewModel.retrySearch()
@@ -332,7 +358,7 @@ class TickerSearchViewModelTest {
 
     private object EmptyCache : PopularPairsCache {
         override suspend fun read(): CachedPopularPairs? = null
-        override suspend fun write(pairs: List<String>, fetchedAtMs: Long) = Unit
+        override suspend fun write(ranking: CachedPopularPairs) = Unit
     }
 
     private companion object {

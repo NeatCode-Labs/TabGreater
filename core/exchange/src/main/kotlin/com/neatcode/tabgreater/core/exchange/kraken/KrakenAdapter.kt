@@ -1,5 +1,7 @@
 package com.neatcode.tabgreater.core.exchange.kraken
 
+import com.neatcode.tabgreater.core.exchange.CandlePage
+import com.neatcode.tabgreater.core.exchange.ChartDownload
 import com.neatcode.tabgreater.core.exchange.TickerBatch
 import com.neatcode.tabgreater.core.exchange.tickerBatches
 import com.neatcode.tabgreater.core.exchange.tickerBatch
@@ -87,7 +89,10 @@ class KrakenAdapter(
     private val logger: (String) -> Unit = {},
     private val restBucket: TokenBucket = TokenBucket(REST_CAPACITY, REST_REFILL_PER_SECOND),
     private val pingIntervalMs: Long = PING_INTERVAL_MS,
+    archiveBase: String? = KrakenHistory.BASE.takeIf { restBase == DEFAULT_REST_BASE },
+    archiveCache: java.io.File? = null,
 ) : ExchangeAdapter {
+    private val history = archiveBase?.let { KrakenHistory(client, it, archiveCache) }
 
     override val id: ExchangeId = ExchangeId.KRAKEN
 
@@ -205,6 +210,40 @@ class KrakenAdapter(
         return partial
     }
 
+    override suspend fun fetchChartWindow(
+        market: Market, timeframe: Timeframe, before: Long, limit: Int, download: ChartDownload?,
+    ): CandlePage {
+        // A date inside the REST window can have data even if the quarterly archive is older.
+        if (before > System.currentTimeMillis() - COMMITTED_BARS * timeframe.millis) {
+            val current = fetchChartPage(market, timeframe, null, MAX_CANDLES)
+            val rows = current.candles.takeWhile { it.openTime < before }
+            if (rows.isNotEmpty()) return current.copy(candles = rows)
+        }
+        return withContext(Dispatchers.IO) {
+            history?.before(market, timeframe, before, limit, download)
+                ?: CandlePage(emptyList(), canLoadOlder = false)
+        }
+    }
+
+    override suspend fun fetchChartPage(
+        market: Market, timeframe: Timeframe, endTime: Long?, limit: Int,
+    ): CandlePage = withContext(Dispatchers.IO) {
+        if (endTime != null) {
+            return@withContext history?.before(market, timeframe, endTime, limit)
+                ?: CandlePage(emptyList(), canLoadOlder = false)
+        }
+        // The live endpoint always returns its entire window, including the forming candle.
+        val from = if (timeframe == Timeframe.MN1) Timeframe.D1 else timeframe
+        val rows = fetchBars(market, from, null, MAX_CANDLES)
+        val first = rows.firstOrNull() ?: return@withContext CandlePage(emptyList(), false)
+        val older = history != null && rows.size >= COMMITTED_BARS && KrakenHistory.supported(market, timeframe)
+        if (from == timeframe) return@withContext CandlePage(rows, older)
+        val months = CandleAggregator.aggregate(rows, from, timeframe)
+        // Let the archive supply the entire oldest month instead of freezing a truncated candle.
+        val complete = if (older && months.first().openTime < first.openTime) months.drop(1) else months
+        CandlePage(complete, older && complete.isNotEmpty())
+    }
+
     override suspend fun fetchOHLCV(
         market: Market,
         timeframe: Timeframe,
@@ -222,7 +261,7 @@ class KrakenAdapter(
 
     /**
      * One OHLC request. Kraken has neither a `limit` nor a paging parameter: it always answers with
-     * the newest ~720 bars (older history is simply not retrievable), and `since` only trims the
+     * the newest ~720 bars. Older chart pages use a separate archive. `since` only trims the
      * head, so the window is applied client-side.
      */
     private suspend fun fetchBars(
@@ -806,7 +845,8 @@ class KrakenAdapter(
         private const val TICKER_CHUNK = 100
 
         /** `OHLC` returns at most 720 bars and offers no paging. */
-        private const val MAX_CANDLES = 720
+        private const val COMMITTED_BARS = 720
+        private const val MAX_CANDLES = COMMITTED_BARS + 1
         private const val MILLIS_PER_SECOND = 1000L
         private const val PERCENT = 100.0
 

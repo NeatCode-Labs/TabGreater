@@ -8,6 +8,8 @@ import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
 import com.neatcode.tabgreater.core.data.repo.ChartDrawingRepository
 import com.neatcode.tabgreater.core.data.repo.MarketRepository
+import com.neatcode.tabgreater.core.exchange.CandlePage
+import com.neatcode.tabgreater.core.exchange.ChartDownload
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 import com.neatcode.tabgreater.core.exchange.ExchangeRegistry
 import com.neatcode.tabgreater.core.exchange.canRetryAutomatically
@@ -15,6 +17,7 @@ import com.neatcode.tabgreater.core.exchange.exchangeFailureKind
 import com.neatcode.tabgreater.core.exchange.retryDelayMs
 import com.neatcode.tabgreater.core.model.Candle
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.exchange.binance.BinanceFuturesData
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.Timeframe
 import kotlinx.coroutines.CancellationException
@@ -118,6 +121,9 @@ class ChartBridge(
     private val autoScaleState = MutableStateFlow(true)
     val autoScale: StateFlow<Boolean> = autoScaleState.asStateFlow()
 
+    private val historyState = MutableStateFlow<ChartHistory?>(null)
+    val history: StateFlow<ChartHistory?> = historyState.asStateFlow()
+
     private val drawingStateFlow = MutableStateFlow(DrawingState.IDLE)
 
     /**
@@ -182,6 +188,7 @@ class ChartBridge(
         pageGeneration++
         readyState.value = false
         autoScaleState.value = true
+        historyState.value = null
         drawingStateFlow.value = DrawingState.IDLE
         currentTarget?.let { availabilityState.value = ChartAvailability.Loading(it) }
         close()
@@ -196,6 +203,7 @@ class ChartBridge(
         currentTarget = target
         targetGeneration++
         autoScaleState.value = true
+        historyState.value = null
         drawingStateFlow.value = DrawingState.IDLE
         availabilityState.value = ChartAvailability.Loading(target)
         close()
@@ -208,6 +216,7 @@ class ChartBridge(
      */
     fun onMarketChanged() {
         autoScaleState.value = true
+        historyState.value = null
         drawingStateFlow.value = DrawingState.IDLE
     }
 
@@ -322,6 +331,12 @@ class ChartBridge(
             ChartProtocol.ACTION_DRAWING_STATE -> {
                 if (!isCurrentRequest(req, pageToken)) return
                 decode(req, DrawingState.serializer())?.let { drawingStateFlow.value = it }
+            }
+            ChartProtocol.ACTION_HISTORY -> {
+                if (!isCurrentRequest(req, pageToken)) return
+                decode(req, ChartHistory.serializer())?.takeIf {
+                    it.count > 0 && it.first in 1..it.last
+                }?.let { historyState.value = it }
             }
             ChartProtocol.ACTION_SCALE_STATE -> {
                 if (!isCurrentRequest(req, pageToken)) return
@@ -456,11 +471,43 @@ class ChartBridge(
         saves.trySend(key to json)
     }
 
+    /** A dated window is fetched once. Keep the existing chart if the requested day has no bars. */
+    suspend fun loadWindow(
+        market: Market, target: ChartTarget, before: Long, download: ChartDownload? = null,
+        frame: Timeframe = target.timeframe,
+    ): HistoryWindow? =
+        withContext(Dispatchers.IO) {
+            // Validate against the chart that requested the change. The new interval only
+            // becomes current after we have actual bars for the requested day.
+            val day = Timeframe.D1.millis
+            require(target.market == market.key && frame.millis < day)
+            require(before in day..System.currentTimeMillis() && before % day == 0L)
+            if (target != currentTarget) return@withContext null
+            val adapter = registry.getOrNull(market.key.exchange) ?: return@withContext null
+            val source = target.source
+            val page = if (source != null && adapter is BinanceFuturesData) {
+                CandlePage(adapter.fetchFuturesPriceCandles(market, source, frame, before, 500))
+            } else {
+                check(source == null)
+                adapter.fetchChartWindow(market, frame, before, 500, download)
+            }
+            val result = ChartProtocol.historyPage(page, before)
+            if (target == currentTarget && result.bars.any { it.timestamp >= before - day }) {
+                HistoryWindow(target.copy(timeframe = frame, before = before), result)
+            } else null
+        }
+
     private fun getBars(req: Req, reply: JavaScriptReplyProxy, pageToken: Long) {
         val current = { isCurrentRequest(req, pageToken) }
         val p = decode(req, GetBarsReq.serializer()) ?: return replyErr(
             reply, req.id, "bad getBars payload", ExchangeFailureKind.INVALID_RESPONSE, retryable = false, guard = current,
         )
+        if (p.limit !in 1..1_500 || (p.type == ChartProtocol.TYPE_FORWARD && (p.timestamp ?: 0L) <= 0L)) {
+            return replyErr(
+                reply, req.id, "invalid history cursor or size", ExchangeFailureKind.INVALID_RESPONSE,
+                retryable = false, guard = current,
+            )
+        }
         scope.launch(Dispatchers.IO) {
             val resolved = resolve(p.exchange, p.ticker, p.span, p.unit)
             if (resolved == null) {
@@ -492,12 +539,15 @@ class ChartBridge(
                 // KLineChart's `forward` branch is a bare `newBars.concat(dataList)` with no
                 // de-duplication, so a venue that treats endTime as inclusive would draw the seam
                 // bar twice. Adapters honour the exclusive contract; this is the backstop.
-                val bars = adapter.fetchOHLCV(market, timeframe, endTime, p.limit)
-                    .filter { endTime == null || it.openTime < endTime }
-                GetBarsRes(
-                    bars = bars.map { it.toChartBar() },
-                    hasMoreOlder = ChartProtocol.hasMoreOlder(market.key.exchange, bars.size, p.limit),
-                )
+                val source = currentTarget?.source
+                if (!current()) return@launch
+                val page = if (source != null && adapter is BinanceFuturesData) {
+                    CandlePage(adapter.fetchFuturesPriceCandles(market, source, timeframe, endTime, p.limit))
+                } else {
+                    check(source == null)
+                    adapter.fetchChartPage(market, timeframe, endTime, p.limit)
+                }
+                ChartProtocol.historyPage(page, endTime)
             }.onSuccess { res ->
                 Log.d(CHART_LOG_TAG, "getBars ${p.type} ${market.key} ${timeframe.id} -> ${res.bars.size}")
                 // Receiving bars is not the same as displaying them. The JS dataState notice
@@ -525,6 +575,11 @@ class ChartBridge(
             ?: return replyErr(
                 reply, req.id, "bad subscribeBar payload", ExchangeFailureKind.INVALID_RESPONSE, retryable = false,
             )
+        if (currentTarget?.before != null) {
+            replyErr(reply, req.id, "historical window", ExchangeFailureKind.INVALID_RESPONSE, retryable = false,
+                guard = { isCurrentRequest(req, pageToken) })
+            return
+        }
         livePaused = false
         liveRequest = p
         startLive(p, reply, req.id, pageToken, req.hostGeneration ?: hostGeneration, req.targetGeneration ?: targetGeneration)
@@ -568,7 +623,12 @@ class ChartBridge(
             if (reply != null) replyOk(reply, id, JsonNull, current)
             var lastPushAt = 0L
             var lastOpenTime = Long.MIN_VALUE
-            adapter.watchKlines(market, timeframe)
+            val source = currentTarget?.source
+            if (!current()) return@launch
+            val bars = if (source != null) {
+                (adapter as? BinanceFuturesData)?.watchFuturesPriceCandles(market, source, timeframe) ?: return@launch
+            } else adapter.watchKlines(market, timeframe)
+            bars
                 .catch { e -> Log.w(CHART_LOG_TAG, "live bars stopped for ${market.key}: ${e.message}") }
                 .collect { bar ->
                     if (!current()) return@collect

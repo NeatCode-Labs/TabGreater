@@ -1,5 +1,6 @@
 package com.neatcode.tabgreater.core.exchange.gate
 
+import com.neatcode.tabgreater.core.exchange.CandlePage
 import com.neatcode.tabgreater.core.exchange.TickerBatch
 import com.neatcode.tabgreater.core.exchange.tickerBatches
 import com.neatcode.tabgreater.core.exchange.tickerBatch
@@ -65,8 +66,11 @@ class GateAdapter(
     private val wsBase: String = DEFAULT_WS_BASE,
     private val logger: (String) -> Unit = {},
     private val pingIntervalMs: Long = PING_INTERVAL_MS,
+    private val clock: () -> Long = System::currentTimeMillis,
+    archiveBase: String? = GateHistory.BASE.takeIf { restBase == DEFAULT_REST_BASE },
     private val bucketFactory: () -> TokenBucket = { TokenBucket(REST_CAPACITY, REST_REFILL_PER_SECOND) },
 ) : ExchangeAdapter {
+    private val history = archiveBase?.let { GateHistory(client, it) }
 
     override val id: ExchangeId = ExchangeId.GATE
 
@@ -149,21 +153,51 @@ class GateAdapter(
         dtos.mapNotNull { dto -> byNativeSymbol[dto.currencyPair]?.let { dto.toTicker(it.key, now) } }
     }
 
+    override suspend fun fetchChartPage(
+        market: Market, timeframe: Timeframe, endTime: Long?, limit: Int,
+    ): CandlePage = withContext(Dispatchers.IO) {
+        // Gate rejects the entire request if its *start* is over 10,000 intervals ago.
+        val step = timeframe.millis
+        // Gate counts the forming candle and rounds the start down. The next older
+        // bucket is rejected even when the targeted page contains just one candle.
+        val floor = (clock() / step - (HISTORY_BARS - 2)) * step
+        val archive = history?.takeIf { GateHistory.supported(timeframe) }
+        if (endTime != null && endTime <= floor) {
+            return@withContext archive?.before(market, timeframe, endTime, limit) ?: CandlePage(emptyList(), false)
+        }
+        val count = if (endTime == null) limit else minOf(limit.toLong(), (endTime - floor) / step).toInt()
+        val rows = try {
+            fetchOHLCV(market, timeframe, endTime, count)
+        } catch (e: ExchangeHttpException) {
+            // The server clock can cross the boundary while the last page is in flight.
+            if (endTime == null || e.code != 400 || !e.message.orEmpty().contains("Candlestick too long ago")) throw e
+            return@withContext archive?.before(market, timeframe, endTime, limit) ?: CandlePage(emptyList(), false)
+        }
+        CandlePage(rows, archive != null || (rows.firstOrNull()?.openTime ?: 0L) > floor)
+    }
+
     override suspend fun fetchOHLCV(
         market: Market,
         timeframe: Timeframe,
         endTime: Long?,
         limit: Int,
     ): List<Candle> = withContext(Dispatchers.IO) {
+        val count = limit.coerceIn(1, MAX_CANDLES)
         val query = mutableListOf(
             PARAM_CURRENCY_PAIR to market.nativeSymbol,
             PARAM_INTERVAL to intervalOf(timeframe),
-            PARAM_LIMIT to limit.coerceIn(1, MAX_CANDLES).toString(),
         )
-        // Gate's "to" is an inclusive upper bound in seconds; one second less makes it exclusive.
-        if (endTime != null) query += PARAM_TO to (endTime / MILLIS_PER_SECOND - 1).toString()
+        if (endTime == null) {
+            query += PARAM_LIMIT to count.toString()
+        } else {
+            // The range and limit parameters are mutually exclusive.
+            val start = (endTime - count * timeframe.millis).coerceAtLeast(MILLIS_PER_SECOND)
+            query += PARAM_FROM to (start / MILLIS_PER_SECOND).toString()
+            query += PARAM_TO to ((endTime - 1) / MILLIS_PER_SECOND).toString()
+        }
         val body = get(PATH_CANDLESTICKS, query)
         json.parseToJsonElement(body).jsonArray.mapNotNull { row -> rowToCandle(row.jsonArray) }
+            .filter { endTime == null || it.openTime < endTime }.takeLast(count)
     }
 
     private fun decodeTickers(body: String): List<GateTickerDto> = json.decodeFromString(body)
@@ -461,6 +495,7 @@ class GateAdapter(
         const val ALL_TICKERS_THRESHOLD: Int = 25
 
         private const val MAX_CANDLES = 1000
+        private const val HISTORY_BARS = 10_000
         private const val MAX_PAIRS_PER_FRAME = 50
         private const val CURRENCIES_ATTEMPTS = 2
         private const val MIN_SEND_GAP_MS = 100L
@@ -473,6 +508,7 @@ class GateAdapter(
         private const val PARAM_CURRENCY_PAIR = "currency_pair"
         private const val PARAM_INTERVAL = "interval"
         private const val PARAM_LIMIT = "limit"
+        private const val PARAM_FROM = "from"
         private const val PARAM_TO = "to"
 
         private const val STATUS_TRADABLE = "tradable"

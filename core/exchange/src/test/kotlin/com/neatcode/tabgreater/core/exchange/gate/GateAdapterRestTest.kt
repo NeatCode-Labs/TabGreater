@@ -16,12 +16,16 @@ import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.time.Instant
+import java.util.zip.GZIPOutputStream
 
 class GateAdapterRestTest {
 
@@ -209,7 +213,7 @@ class GateAdapterRestTest {
         val candles = adapter.fetchOHLCV(
             market = market("BTC_USDT", "BTC", "USDT"),
             timeframe = Timeframe.M15,
-            endTime = 1787414400000L,
+            endTime = 1787422500000L,
             limit = 5000,
         )
 
@@ -231,8 +235,111 @@ class GateAdapterRestTest {
         assertEquals("/api/v4/spot/candlesticks", request.url.encodedPath)
         assertEquals("BTC_USDT", request.url.queryParameter("currency_pair"))
         assertEquals("15m", request.url.queryParameter("interval"))
-        assertEquals("1000", request.url.queryParameter("limit"))
-        assertEquals("1787414399", request.url.queryParameter("to"))
+        assertNull(request.url.queryParameter("limit"))
+        assertEquals("1786522500", request.url.queryParameter("from"))
+        assertEquals("1787422499", request.url.queryParameter("to"))
+    }
+
+    @Test
+    fun `history keeps the final short REST page and the previous month's file disjoint`() = runTest {
+        val cut = Instant.parse("2025-11-01T00:00:00Z").toEpochMilli()
+        val hour = Timeframe.H1.millis
+        val venue = archiveAdapter(cut + 9_998 * hour)
+        val btc = market("BTC_USDT", "BTC", "USDT")
+        val t = cut / 1_000
+        server.enqueue(MockResponse.Builder().body("""[["$t","3","9","11","8","10","0.3","true"]]""").build())
+        val rest = venue.fetchChartPage(btc, Timeframe.H1, cut + hour, 1000)
+        assertEquals(cut, rest.candles.single().openTime)
+        assertTrue(rest.canLoadOlder)
+        val query = server.takeRequest().url
+        assertNull(query.queryParameter("limit"))
+        assertEquals(t.toString(), query.queryParameter("from"))
+        assertEquals((t + 3599).toString(), query.queryParameter("to"))
+
+        archive("${t - 7200},0.5,9,13,7,10\n${t - 3600},0.6,11,12,8,9\n")
+        val page = venue.fetchChartPage(btc, Timeframe.H1, cut, 1)
+        val last = page.candles.single()
+        assertEquals(cut - hour, last.openTime)
+        assertEquals(listOf(9.0, 12.0, 8.0, 11.0, 0.6),
+            listOf(last.open, last.high, last.low, last.close, last.volume))
+        assertEquals("/spot/candlesticks_1h/202510/BTC_USDT-202510.csv.gz", server.takeRequest().url.encodedPath)
+        assertEquals(cut - 2 * hour, venue.fetchChartPage(btc, Timeframe.H1, last.openTime, 1000).candles.single().openTime)
+        assertTrue(venue.fetchChartPage(btc, Timeframe.H1, cut - 2 * hour, 1000).candles.isEmpty())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `minute archive preserves out of order blocks without merging duplicate timestamps`() = runTest {
+        val cut = Instant.parse("2022-02-03T00:00:00Z").toEpochMilli()
+        val venue = archiveAdapter(cut + 10_000 * Timeframe.H1.millis)
+        val btc = market("BTC_USDT", "BTC", "USDT")
+        val times = listOf(2, 1, 4, 3).map { cut / 1_000 - it * 60 }
+        archive(times.joinToString("\n") { "$it,1,2,4,1,1" })
+        val window = venue.fetchChartWindow(btc, Timeframe.M1, cut, 3)
+        assertEquals(times.sorted().takeLast(3).map { it * 1_000 }, window.candles.map { it.openTime })
+        val older = venue.fetchChartPage(btc, Timeframe.M1, window.candles.first().openTime, 3)
+        assertEquals(cut - 240_000L, older.candles.single().openTime)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `archive refuses the wrong month, invalid ranges and duplicate timestamps`() = runTest {
+        val cut = Instant.parse("2025-11-01T00:00:00Z").toEpochMilli()
+        val venue = archiveAdapter(cut + 10_000 * Timeframe.H1.millis)
+        val btc = market("BTC_USDT", "BTC", "USDT")
+        val t = cut / 1_000
+        val good = "${t - 3600},1,2,4,1,1"
+        for (invalid in listOf("$t,1,2,4,1,1", "${t - 7200},1,2,4,1,1\n${t - 3600},1,6,4,1,1",
+            "$good\n$good", "$good\n${t - 7200},1,2,4,1,1\n${t - 3600},1,3,4,1,1", "${t - 7201},1,2,4,1,1",
+            "${t - 3600},NaN,2,4,1,1")) {
+            archive(invalid)
+            assertTrue(venue.fetchChartPage(btc, Timeframe.H1, cut, 500).candles.isEmpty())
+        }
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
+    fun `missing minute files offer a verified separate range and larger periods use five minute candles`() = runTest {
+        val cut = Instant.parse("2025-11-01T00:00:00Z").toEpochMilli()
+        val before = Instant.parse("2024-06-01T00:00:00Z").toEpochMilli()
+        val venue = archiveAdapter(cut + 10_000 * Timeframe.H1.millis)
+        val btc = market("BTC_USDT", "BTC", "USDT")
+        val data = (1..6).joinToString("\n") { n ->
+            "${before / 1000 - 2100 + 300 * n},1,${n + 1},${n + 3},$n,$n"
+        }
+        server.enqueue(MockResponse.Builder().code(404).build())
+        archive(data)
+        val missing = venue.fetchChartPage(btc, Timeframe.M15, cut, 500)
+        assertTrue(missing.candles.isEmpty() && !missing.canLoadOlder)
+        assertEquals(before, missing.earlierEnd)
+        assertEquals("/spot/candlesticks_5m/202510/BTC_USDT-202510.csv.gz", server.takeRequest().url.encodedPath)
+        assertEquals("/spot/candlesticks_5m/202405/BTC_USDT-202405.csv.gz", server.takeRequest().url.encodedPath)
+        val bars = venue.fetchChartWindow(btc, Timeframe.M15, before, 500).candles
+        assertEquals(2, bars.size)
+        assertEquals(1.0, bars.first().open, 0.0)
+        assertEquals(7.0, bars.last().close, 0.0)
+        assertTrue(bars.all { it.volume == 3.0 && it.closed })
+        assertEquals(2, server.requestCount)
+        archive(data)
+        val larger = venue.fetchChartWindow(btc, Timeframe.M30, before, 500).candles.single()
+        assertTrue(larger.closed)
+        assertEquals(listOf(1.0, 9.0, 1.0, 7.0, 6.0),
+            listOf(larger.open, larger.high, larger.low, larger.close, larger.volume))
+        archive("${before / 1000 - 60},2,9,10,7,8")
+        val minute = venue.fetchChartWindow(btc, Timeframe.M1, before, 500).candles.single()
+        assertEquals(before - 60_000, minute.openTime)
+        assertEquals(4, server.requestCount)
+    }
+
+    private fun archiveAdapter(now: Long) = GateAdapter(
+        client, scope, restBase = server.url("/").toString(), clock = { now },
+        archiveBase = server.url("/").toString(),
+    )
+
+    private fun archive(rows: String) {
+        val bytes = ByteArrayOutputStream()
+        GZIPOutputStream(bytes).use { it.write(rows.toByteArray()) }
+        server.enqueue(MockResponse.Builder().body(Buffer().write(bytes.toByteArray())).build())
     }
 
     @Test

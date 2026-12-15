@@ -41,13 +41,14 @@ import com.neatcode.tabgreater.ui.theme.TGType
 val TopBarIconSize = 24.dp
 
 /**
- * The 48 dp top bar shell: status-bar inset above it, screen background behind it, 16 dp side
- * margins. Every screen in the app uses it so the chrome lines up across destinations.
+ * The top bar defaults to 48 dp. A screen with a two-line title can reserve more height
+ * at large font sizes while retaining the same status bar inset and 16 dp margins.
  */
 @Composable
 fun TGTopBar(
     modifier: Modifier = Modifier,
     endPadding: Dp = 16.dp,
+    barHeight: Dp = TGDimens.APP_BAR_DP.dp,
     content: @Composable RowScope.() -> Unit,
 ) {
     Row(
@@ -55,7 +56,7 @@ fun TGTopBar(
             .fillMaxWidth()
             .background(TG.Background)
             .windowInsetsPadding(WindowInsets.statusBars)
-            .height(TGDimens.APP_BAR_DP.dp)
+            .height(barHeight)
             .padding(start = 16.dp, end = endPadding),
         verticalAlignment = Alignment.CenterVertically,
         content = content,

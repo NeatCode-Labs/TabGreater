@@ -14,7 +14,8 @@ import com.neatcode.tabgreater.core.model.Watchlist
  *
  * @property priceText formatted with the market's own price precision; `null` while unknown.
  * @property changeText signed percentage for the watchlist's period; `null` while unknown.
- * @property isUp `true` when the change is zero or positive (drives text and sparkline colour).
+ * @property isUp `true` when a known change is zero or positive.
+ * @property sparkMatchesPeriod only a chart over the selected period can inherit its colour.
  * @property spark closes in chronological order; `null` or shorter than two points draws nothing.
  * @property absChangeText absolute change plus the unsigned percentage, `+1.10 (0.04%)`, shown on
  *   Compact / Medium / Large; `null` while either half is unknown.
@@ -45,6 +46,7 @@ data class TileUiState(
     val accent: Long?,
     val statusLabel: String? = null,
     val statusDescription: String = "",
+    val sparkMatchesPeriod: Boolean = true,
 ) {
     override fun equals(other: Any?): Boolean {
         if (other !is TileUiState) return false
@@ -66,7 +68,7 @@ data class TileUiState(
             highText == other.highText &&
             lowText == other.lowText &&
             volumeText == other.volumeText &&
-            isUp == other.isUp &&
+            isUp == other.isUp && sparkMatchesPeriod == other.sparkMatchesPeriod &&
             accent == other.accent && statusLabel == other.statusLabel && statusDescription == other.statusDescription &&
             sparkEquals
     }
@@ -88,6 +90,7 @@ data class TileUiState(
         result = 31 * result + (lowText?.hashCode() ?: 0)
         result = 31 * result + (volumeText?.hashCode() ?: 0)
         result = 31 * result + isUp.hashCode()
+        result = 31 * result + sparkMatchesPeriod.hashCode()
         result = 31 * result + (accent?.hashCode() ?: 0)
         result = 31 * result + (spark?.contentHashCode() ?: 0)
         return result

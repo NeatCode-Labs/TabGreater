@@ -26,7 +26,8 @@ enum class AssetClass(val id: String) {
 enum class InstrumentKind(val id: String, val label: String) {
     SPOT("spot", "Spot"),
     PERPETUAL("perpetual", "Perpetual"),
-    OUTCOME("outcome", "Outcome");
+    OUTCOME("outcome", "Outcome"),
+    INDEX("index", "Index");
 
     companion object {
         private val byId = entries.associateBy { it.id }

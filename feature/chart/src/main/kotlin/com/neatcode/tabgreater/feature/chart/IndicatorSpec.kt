@@ -28,7 +28,9 @@ data class IndicatorSpec(
     val name: String,
     val calcParams: List<Int> = emptyList(),
     val pane: IndicatorPane = IndicatorPane.SUB,
-)
+) {
+    val requiresTrades: Boolean get() = name == IndicatorCatalogue.VOL || name == "OBV"
+}
 
 /**
  * The 11 built-in indicators the app exposes, with the exact default

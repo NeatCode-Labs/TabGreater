@@ -60,7 +60,7 @@ internal fun MediumTile(
 
             Sparkline(
                 values = tile.spark,
-                color = trend,
+                color = tile.sparkColor(),
                 modifier = Modifier
                     .weight(1f)
                     .align(Alignment.CenterVertically)

@@ -11,6 +11,7 @@ import com.neatcode.tabgreater.core.data.flow.throttleLatest
 import com.neatcode.tabgreater.core.data.settings.AppSettings
 import com.neatcode.tabgreater.core.data.settings.WatchlistRefreshRates
 import com.neatcode.tabgreater.core.live.MarketDataRepository
+import com.neatcode.tabgreater.core.exchange.binance.BinanceFuturesData
 import com.neatcode.tabgreater.core.model.Limits
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
@@ -55,7 +56,7 @@ import kotlinx.coroutines.launch
  * The header is fed by [MarketDataRepository.observeTickers] — which also keeps the exchange
  * socket alive while the chart is open, so the price pill and the header move together — and the
  * chart's own preferences (timeframe, candle type, log scale, indicators) come from
- * [ChartPreferences], which is global rather than per market.
+ * [ChartPreferences], with separate chart setups for indices and traded markets.
  *
  * The 24 h change follows the same three-step rule as a tile ([changePct]): the exchange's own
  * percentage, else one derived from its 24 h open, else the 24 h sparkline window — the only
@@ -77,7 +78,12 @@ class ChartViewModel(
     private val chartSettings: ChartPreferences,
     private val appSettings: AppSettings,
     val drawingState: StateFlow<DrawingState>,
+    private val futures: BinanceFuturesData? = null,
 ) : ViewModel() {
+
+    internal fun futuresMetrics(market: Market) = observeFuturesMetrics(futures, market)
+    internal fun openInterestHistory(market: Market, timeframe: Timeframe, oldest: Flow<Long?>, before: Long?) =
+        observeInterestHistory(futures, market, timeframe, oldest, before)
 
     private val drawingCommandFlow = MutableStateFlow<DrawingCommand?>(null)
     private var drawingSeq = 0
@@ -187,11 +193,7 @@ class ChartViewModel(
     /** Adds the indicator when it is off, removes it when it is on; the pane comes from the catalogue. */
     fun toggleIndicator(name: String) {
         val spec = IndicatorCatalogue.find(name) ?: return
-        viewModelScope.launch {
-            val current = chartSettings.settings.first().indicators
-            val next = if (current.any { it.name == name }) current.filterNot { it.name == name } else current + spec
-            chartSettings.setIndicators(next)
-        }
+        viewModelScope.launch { chartSettings.toggleIndicator(spec) }
     }
 
     fun setMagnetMode(mode: MagnetMode) {
@@ -200,6 +202,14 @@ class ChartViewModel(
 
     fun setDrawingsVisible(visible: Boolean) {
         viewModelScope.launch { chartSettings.setDrawingsVisible(visible) }
+    }
+
+    fun setPrecisionDrawing(enabled: Boolean) {
+        viewModelScope.launch { chartSettings.setPrecisionDrawing(enabled) }
+    }
+
+    fun toggleFavorite(name: String) {
+        viewModelScope.launch { chartSettings.toggleFavorite(name) }
     }
 
     /**
@@ -216,6 +226,7 @@ class ChartViewModel(
         if (action is DrawingAction.StartTool) {
             viewModelScope.launch {
                 if (!chartSettings.settings.first().drawingsVisible) chartSettings.setDrawingsVisible(true)
+                chartSettings.setLastTool(action.name)
             }
         }
     }
@@ -262,9 +273,9 @@ class ChartViewModel(
         shrinkZeros: Boolean,
     ): ChartUiState {
         val market = lookup.market
-        val precision = market?.pricePrecision ?: DEFAULT_PRECISION
         fun price(value: Double?): String =
-            if (value == null) PriceFormat.NO_VALUE else PriceFormat.formatPrice(value, precision)
+            if (value == null) PriceFormat.NO_VALUE
+            else PriceFormat.formatPrice(value, market?.pricePrecision ?: PriceFormat.fallbackPrecision(value))
 
         // No ticker, no change: the window alone would describe a price the header is not showing.
         val change = ticker?.let { changePct(SparkPeriod.HOURS_24, it, spark) }
@@ -272,7 +283,7 @@ class ChartViewModel(
         return ChartUiState(
             key = key,
             market = market,
-            pair = market?.displayLabel() ?: key.pair,
+            pair = market?.displayLabel() ?: key.fallbackLabel,
             unavailable = lookup.resolved && market?.active != true,
             priceText = price(ticker?.last),
             changeText = PriceFormat.formatChangePct(change),
@@ -314,7 +325,6 @@ class ChartViewModel(
     private companion object {
         const val TAG = "ChartViewModel"
         const val STOP_TIMEOUT_MS = 5_000L
-        const val DEFAULT_PRECISION = 2
 
         /** Below this the 24 h volume is printed in full, above it in compact `1.2M` notation. */
         const val COMPACT_VOLUME_FROM = 1_000_000.0

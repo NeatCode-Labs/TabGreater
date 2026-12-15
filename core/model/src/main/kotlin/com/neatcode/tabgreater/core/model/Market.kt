@@ -23,6 +23,13 @@ value class MarketKey(val value: String) {
     /** `BTC/EUR` — the display pair without the exchange prefix. */
     val pair: String get() = value.substringAfter(':')
 
+    /** A human label while the full catalogue record is loading. Keep [pair] for protocol identity. */
+    val fallbackLabel: String get() = when {
+        exchange == ExchangeId.BINANCE && base.startsWith("PERP_") -> "${base.removePrefix("PERP_")}/$quote.P"
+        exchange == ExchangeId.INDICES -> base
+        else -> pair
+    }
+
     override fun toString(): String = value
 
     companion object {

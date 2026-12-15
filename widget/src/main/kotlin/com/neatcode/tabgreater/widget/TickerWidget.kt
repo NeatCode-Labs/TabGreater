@@ -135,7 +135,7 @@ private fun TickerWidgetContent(hostRatio: Float) {
     val plan = widgetPlan(
         innerWidthDp = innerWidth,
         innerHeightDp = innerHeight,
-        pair = model.pair,
+        pair = model.chartTitle,
         price = model.price,
         change = model.change,
         hasBadge = monogram != null,
@@ -204,7 +204,7 @@ private fun HeaderLine(model: WidgetRenderModel, plan: WidgetPlan, monogram: Str
         modifier = GlanceModifier.fillMaxWidth(),
         verticalAlignment = Alignment.Vertical.CenterVertically,
     ) {
-        Text(model.pair, style = styles.pair(plan.pairSp), maxLines = 1)
+        Text(if (plan.hasBand) model.chartTitle else model.pair, style = styles.pair(plan.pairSp), maxLines = 1)
         if (plan.showBadge && monogram != null) {
             Spacer(GlanceModifier.width(plan.headerGapDp.dp))
             ExchangeBadge(monogram, model.exchange, plan.badgeDp, styles.scheme.badge)
@@ -260,10 +260,7 @@ private fun PriceLine(model: WidgetRenderModel, plan: WidgetPlan, styles: Styles
 private fun MetaLine(model: WidgetRenderModel, plan: WidgetPlan, styles: Styles) {
     if (!plan.showMeta) return
     val context = LocalContext.current
-    val updated = model.updatedLabel.takeIf(String::isNotEmpty)
-        ?.let { context.getString(R.string.widget_updated_at, it) }
-    val detail = listOfNotNull(model.contextForDisplay().takeIf(String::isNotBlank), updated)
-        .joinToString(" · ")
+    val detail = model.detailLine { context.getString(R.string.widget_updated_at, it) }
     if (detail.isEmpty()) return
     Text(
         text = detail,
@@ -314,8 +311,7 @@ private fun SparklineImage(
     val density = context.resources.displayMetrics.density
     val widthPx = (widthDp.coerceAtLeast(MIN_SPARK_DP) * density + 0.5f).toInt()
     val heightPx = (heightDp.coerceAtLeast(MIN_SPARK_DP) * density + 0.5f).toInt()
-    // The same colour the change text uses, so a green line never lands on the green background.
-    val lineArgb = if (model.changeUp) styles.scheme.up else styles.scheme.down
+    val lineArgb = model.sparkColor(styles.scheme)
 
     val bitmap = SparklineCache.bitmap(
         widgetId = currentWidgetId(),
@@ -342,10 +338,6 @@ private fun currentWidgetId(): Int {
     val glanceId = LocalGlanceId.current
     return runCatching { GlanceAppWidgetManager(context).getAppWidgetId(glanceId) }.getOrDefault(0)
 }
-
-/** There is a sparkline to draw: the user asked for one and the candle cache had something. */
-private val WidgetRenderModel.hasSparkline: Boolean
-    get() = showSparkline && spark.size >= 2
 
 /**
  * Glance's `cornerRadius` is API 31+; below that a widget background is square, which is what

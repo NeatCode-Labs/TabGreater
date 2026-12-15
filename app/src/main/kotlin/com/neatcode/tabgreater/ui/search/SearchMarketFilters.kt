@@ -64,6 +64,7 @@ fun SearchMarketFilterRow(
                 listOf(
                     InstrumentKind.SPOT to stringResource(R.string.search_kind_spot),
                     InstrumentKind.PERPETUAL to stringResource(R.string.search_kind_perpetual),
+                    InstrumentKind.INDEX to stringResource(R.string.search_kind_index),
                     InstrumentKind.OUTCOME to stringResource(R.string.search_kind_outcome),
                 ),
             selected = kind,
@@ -136,5 +137,6 @@ private fun kindResource(kind: InstrumentKind?): Int = when (kind) {
     null -> R.string.search_kind_all
     InstrumentKind.SPOT -> R.string.search_kind_spot
     InstrumentKind.PERPETUAL -> R.string.search_kind_perpetual
+    InstrumentKind.INDEX -> R.string.search_kind_index
     InstrumentKind.OUTCOME -> R.string.search_kind_outcome
 }

@@ -1,6 +1,7 @@
 package com.neatcode.tabgreater.core.live
 
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.Ticker
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
@@ -14,10 +15,19 @@ data class MarketState(
     val freshness: PriceFreshness = if (ticker == null) PriceFreshness.MISSING else PriceFreshness.CACHED,
     val failure: ExchangeFailureKind? = null,
     val retryAfterMs: Long = 0,
+    /** An observed, empty tile is still waiting for its first in-flight snapshot. */
+    val loadingFirstPrice: Boolean = false,
 ) {
     fun aged(now: Long): MarketState = copy(freshness = when {
         ticker == null -> PriceFreshness.MISSING
         confirmedAtElapsedMs == null -> PriceFreshness.CACHED
+        ticker.key.exchange == ExchangeId.INDICES -> {
+            val oldAtReceipt = (confirmedAtEpochMs ?: ticker.timestamp) - ticker.timestamp
+            if (oldAtReceipt !in 0 until MarketIndex.DAY_MS ||
+                now - confirmedAtElapsedMs >= MarketIndex.DAY_MS - oldAtReceipt
+            ) PriceFreshness.OLD
+            else PriceFreshness.CURRENT
+        }
         now - confirmedAtElapsedMs >= STALE_AFTER_MS - tradeAgeAtReceipt() -> PriceFreshness.OLD
         else -> PriceFreshness.CURRENT
     })

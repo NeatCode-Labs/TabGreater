@@ -18,6 +18,20 @@ class MarketStateTest {
         assertEquals(PriceFreshness.MISSING, MarketState().aged(0).freshness)
     }
 
+    @Test fun `daily indices age from the sample and reading the same snapshot cannot renew it`() {
+        val day = MarketIndex.DAY_MS
+        val sample = Ticker(MarketIndex.BTC_D.key, 51.0, timestamp = day)
+        assertEquals(PriceFreshness.CACHED, MarketState(sample).aged(50L).freshness)
+        val received = MarketState(sample, confirmedAtElapsedMs = 20L, confirmedAtEpochMs = day)
+        assertEquals(PriceFreshness.CURRENT, received.aged(day + 19L).freshness)
+        assertEquals(PriceFreshness.OLD, received.aged(day + 20L).freshness)
+        val almostExpired = received.copy(confirmedAtEpochMs = 2L * day - 500L)
+        assertEquals(PriceFreshness.CURRENT, almostExpired.aged(519L).freshness)
+        assertEquals(PriceFreshness.OLD, almostExpired.aged(520L).freshness)
+        assertEquals(PriceFreshness.OLD, received.copy(confirmedAtEpochMs = 3L * day).aged(20L).freshness)
+        assertEquals(PriceFreshness.OLD, received.copy(confirmedAtEpochMs = day - 1L).aged(20L).freshness)
+    }
+
     @Test fun `reading an old Hyperliquid execution does not make its price fresh`() {
         val oldTrade = Ticker(MarketKey("hyperliquid:PERP_BTC/USD"), 75.0, timestamp = 1_000_000L)
         val received = MarketState(oldTrade, confirmedAtElapsedMs = 8_000L, confirmedAtEpochMs = 1_590_000L)

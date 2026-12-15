@@ -1,7 +1,7 @@
 package com.neatcode.tabgreater.feature.chart
 
 import com.neatcode.tabgreater.core.model.Candle
-import com.neatcode.tabgreater.core.model.ExchangeId
+import com.neatcode.tabgreater.core.exchange.CandlePage
 import com.neatcode.tabgreater.core.model.MarketKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -77,30 +77,30 @@ class ChartProtocolTest {
         val encoded = json.encodeToString(GetBarsRes.serializer(), GetBarsRes(listOf(bar.toChartBar()), true))
         assertEquals(
             """{"bars":[{"timestamp":1700000000000,"open":1.0,"high":2.0,"low":0.5,"close":1.5,"volume":42.0}],""" +
-                """"hasMoreOlder":true}""",
+                """"hasMoreOlder":true,"earlierEnd":null}""",
             encoded,
         )
     }
 
     @Test
-    fun `hasMoreOlder needs half a page and an exchange that can page`() {
-        // Kraken has no paging parameter at all: always false, however full the page is.
-        assertFalse(ChartProtocol.canPageHistory(ExchangeId.KRAKEN))
-        assertFalse(ChartProtocol.hasMoreOlder(ExchangeId.KRAKEN, barCount = 720, limit = 500))
-        assertFalse(ChartProtocol.hasMoreOlder(ExchangeId.KRAKEN, barCount = 500, limit = 500))
-
-        (ExchangeId.entries - ExchangeId.KRAKEN).forEach { exchange ->
-            assertTrue(exchange.id, ChartProtocol.canPageHistory(exchange))
-            assertTrue(exchange.id, ChartProtocol.hasMoreOlder(exchange, barCount = 500, limit = 500))
-            assertTrue(exchange.id, ChartProtocol.hasMoreOlder(exchange, barCount = 250, limit = 500))
-            assertFalse(exchange.id, ChartProtocol.hasMoreOlder(exchange, barCount = 249, limit = 500))
-            assertFalse(exchange.id, ChartProtocol.hasMoreOlder(exchange, barCount = 0, limit = 500))
-        }
-    }
-
-    @Test
-    fun `a zero limit never claims more history`() {
-        assertFalse(ChartProtocol.hasMoreOlder(ExchangeId.BINANCE, barCount = 0, limit = 0))
+    fun `a sparse response pages until the cursor stops advancing`() {
+        fun candle(at: Long) = Candle(at, 1.0, 2.0, 0.5, 1.5, 42.0)
+        val seam = CandlePage(listOf(4L, 2L, 1L, 2L, 3L, 5L, 0L).map(::candle))
+        val older = ChartProtocol.historyPage(seam, endTime = 4L)
+        assertEquals(listOf(1L, 2L, 3L), older.bars.map { it.timestamp })
+        assertTrue(older.hasMoreOlder)
+        assertTrue(ChartProtocol.historyPage(seam, endTime = 2L).hasMoreOlder)
+        assertFalse(ChartProtocol.historyPage(seam, endTime = 1L).hasMoreOlder)
+        assertFalse(ChartProtocol.historyPage(CandlePage(emptyList()), endTime = null).hasMoreOlder)
+        val last = ChartProtocol.historyPage(seam.copy(canLoadOlder = false), endTime = null)
+        assertEquals(5, last.bars.size)
+        assertFalse(last.hasMoreOlder)
+        val separated = CandlePage(emptyList(), canLoadOlder = false, earlierEnd = 3L)
+        assertEquals(3L, ChartProtocol.historyPage(separated, endTime = 4L).earlierEnd)
+        assertEquals(3L, ChartProtocol.historyPage(separated, endTime = 3L).earlierEnd)
+        assertNull(ChartProtocol.historyPage(separated, endTime = 2L).earlierEnd)
+        assertNull(ChartProtocol.historyPage(separated, endTime = null).earlierEnd)
+        assertNull(ChartProtocol.historyPage(seam.copy(earlierEnd = 2L), endTime = 4L).earlierEnd)
     }
 
     @Test

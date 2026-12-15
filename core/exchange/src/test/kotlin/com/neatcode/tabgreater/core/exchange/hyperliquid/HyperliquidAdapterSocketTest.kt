@@ -6,6 +6,7 @@ import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.Timeframe
 import com.neatcode.tabgreater.core.model.Ticker
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +38,7 @@ class HyperliquidAdapterSocketTest {
     private lateinit var adapter: HyperliquidAdapter
     private val serverSockets = Channel<WebSocket>(Channel.UNLIMITED)
     private val serverMessages = Channel<String>(Channel.UNLIMITED)
+    private val closed = CompletableDeferred<Int>()
 
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -47,6 +49,17 @@ class HyperliquidAdapterSocketTest {
             serverMessages.trySend(text)
         }
 
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, reason)
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            closed.complete(code)
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            closed.completeExceptionally(t)
+        }
     }
 
     @Before
@@ -115,7 +128,14 @@ class HyperliquidAdapterSocketTest {
         assertFalse(candle.closed)
 
         tickerJob.cancelAndJoin()
+        val unsubscribes = listOf(awaitServerMessage(), awaitServerMessage())
+        assertTrue(unsubscribes.all { it.contains("\"method\":\"unsubscribe\"") })
+        assertTrue(unsubscribes.any { it.contains("\"type\":\"trades\"") })
+        assertTrue(unsubscribes.any { it.contains("\"type\":\"bbo\"") })
+        assertFalse(closed.isCompleted)
         candleJob.cancelAndJoin()
+        // Let the close handshake finish before MockWebServer shuts down its queues.
+        assertEquals(1000, withTimeout(TIMEOUT_MS) { closed.await() })
         assertEquals(1, server.requestCount) // Both subscription types shared one connection.
     }
 

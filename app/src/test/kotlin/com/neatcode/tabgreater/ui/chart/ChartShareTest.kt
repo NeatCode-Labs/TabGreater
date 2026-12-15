@@ -30,6 +30,25 @@ class ChartShareTest {
     }
 
     @Test
+    fun `a second export during the same second cannot overwrite a shared image`() {
+        val dir = folder.newFolder("shared")
+        val name = ChartShare.fileName(key, Timeframe.D1, now, zone)
+        val first = ChartShare.newImageFile(dir, name).apply { writeText("first") }
+        val second = ChartShare.newImageFile(dir, name).apply { writeText("second") }
+        assertEquals("TabGreater_KRAKEN_BTC-EUR_1D_20260823-155230 (1).png", second.name)
+        assertEquals("first", first.readText())
+        assertEquals("second", second.readText())
+    }
+
+    @Test
+    fun `index and tokenized market filenames are valid on shared storage`() {
+        assertEquals("TabGreater_MARKET INDICES_TOTAL3_1W_20260823-155230.png",
+            ChartShare.fileName(MarketKey("indices:TOTAL3/USD"), Timeframe.W1, now, zone))
+        assertEquals("TabGreater_HYPERLIQUID_xyz-ANT-USD_1D_20260823-155230.png",
+            ChartShare.fileName(MarketKey("hyperliquid:xyz:ANT/USD"), Timeframe.D1, now, zone))
+    }
+
+    @Test
     fun `footer names the market, the timeframe and the local time`() {
         assertEquals("KRAKEN · BTC/EUR · 1D · 2026-08-23 15:52", ChartShare.footerText(key, Timeframe.D1, now, zone))
         assertEquals("GATE.IO · ETH/USDT · 15m · 2026-08-23 15:52",

@@ -110,6 +110,14 @@ internal fun TileAccentStripe(accent: Long?, modifier: Modifier = Modifier) {
     )
 }
 
+/** A daily context chart should not imply a gain or loss over the selected intraday period. */
+@Composable
+internal fun TileUiState.sparkColor(): Color = when {
+    changeText == null || !sparkMatchesPeriod -> TG.TextSecondary
+    isUp -> TG.Up
+    else -> TG.Down
+}
+
 /** Short titles sit next to the chart. A title that needs the whole row starts below it. */
 @Composable
 internal fun HalfWidthTileHeader(tile: TileUiState, contextStyle: TextStyle) {
@@ -120,7 +128,7 @@ internal fun HalfWidthTileHeader(tile: TileUiState, contextStyle: TextStyle) {
                 TileExchange(tile)
                 TileTitle(tile)
                 if ((tile.spark?.size ?: 0) >= 2) {
-                    Sparkline(tile.spark, if (tile.isUp) TG.Up else TG.Down)
+                    Sparkline(tile.spark, tile.sparkColor())
                 }
             },
         ) { children, constraints ->

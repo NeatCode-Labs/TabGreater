@@ -378,6 +378,35 @@ class KrakenAdapterRestTest {
     }
 
     @Test
+    fun `charts retain the entire live window and never try unsupported archives`() = runTest {
+        val venue = KrakenAdapter(client, scope, restBase = server.url("/").toString(),
+            restBucket = TokenBucket(capacity = 64.0, refillPerSecond = 10_000.0),
+            archiveBase = server.url("/archive/").toString())
+        val pair = market("XXBTZEUR", "BTC", "EUR")
+        for (frame in listOf(Timeframe.D1, Timeframe.H4, Timeframe.H1, Timeframe.M15, Timeframe.MN1)) {
+            val step = if (frame == Timeframe.MN1) 86400 else frame.seconds
+            val start = 1_735_689_600L + 10 * step
+            val rows = (0..720).joinToString(",") { n ->
+                """[${start + n * step},"1","4","1","2","2","10",10]"""
+            }
+            server.enqueue(MockResponse.Builder().body("""{"error":[],"result":{"XXBTZEUR":[$rows]}}""").build())
+            val page = venue.fetchChartPage(pair, frame, null, 500)
+            assertTrue(page.canLoadOlder)
+            if (frame != Timeframe.MN1) {
+                assertEquals(721, page.candles.size)
+                assertFalse(page.candles.last().closed)
+                assertEquals(start * 1_000L, page.candles.first().openTime)
+            } else {
+                // Jan 11 to Jan 31 is partial. Paging must supply January as one complete bar.
+                assertEquals(1_738_368_000_000L, page.candles.first().openTime)
+            }
+        }
+        assertFalse(venue.fetchChartPage(stock("CRWV"), Timeframe.D1, 1_735_689_600_000L, 500).canLoadOlder)
+        assertFalse(venue.fetchChartPage(pair, Timeframe.W1, 1_735_689_600_000L, 500).canLoadOlder)
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test
     fun `fetchOHLCV parses bars oldest first and forms everything after the last committed bar`() = runTest {
         server.enqueue(MockResponse.Builder().code(200).body(ohlc(last = SECOND_BAR_SECONDS)).build())
 

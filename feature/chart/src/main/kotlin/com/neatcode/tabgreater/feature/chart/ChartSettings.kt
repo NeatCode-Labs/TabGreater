@@ -21,9 +21,8 @@ enum class CandleType(val jsValue: String) {
 }
 
 /**
- * The chart's user preferences. Global rather than per market: opening any
- * pair keeps the timeframe, the candle type, the y-axis scale, the indicator set and the drawing
- * options you left. The drawings themselves are per market and live in Room.
+ * The last timeframe, candle style, scale and indicators are shared among pairs and separately
+ * among indices. Drawing options apply to both. The drawings themselves are per market in Room.
  */
 @Serializable
 data class ChartSettings(
@@ -35,6 +34,9 @@ data class ChartSettings(
     val magnetMode: MagnetMode = MagnetMode.WEAK,
     /** "Show drawings": hides every user drawing without deleting it. */
     val drawingsVisible: Boolean = true,
+    val precisionDrawing: Boolean = true,
+    val favoriteTools: Set<String> = emptySet(),
+    val lastTool: String = "segment",
 ) {
     companion object {
         val DEFAULT = ChartSettings()

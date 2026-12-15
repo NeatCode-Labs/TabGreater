@@ -104,6 +104,104 @@ class WatchlistPriceStatusTest {
     }
 
     @Test
+    fun `empty imported tiles in a slow first batch stay loading until confirmation without retry`() = runTest(dispatcher) {
+        val listId = watchlists.ensureDefault()
+        watchlists.addItems(listId, listOf(btc, eth))
+        val ready = marketState(eth, 81.0, PriceFreshness.CURRENT)
+        live.states.value = mapOf(btc to MarketState(loadingFirstPrice = true), eth to ready)
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        runCurrent()
+        advanceTimeBy(16_000)
+        runCurrent()
+        val waiting = vm.uiState.value
+        assertEquals(PriceRefreshStatus.REFRESHING, waiting.priceRefreshStatus)
+        assertTrue(waiting.refreshInProgress)
+        assertEquals("Loading", waiting.tiles.first { it.key == btc }.statusLabel)
+        assertEquals(btc, waiting.priceIssues.single().key)
+        live.states.value = mapOf(btc to marketState(btc, 100.0, PriceFreshness.CURRENT), eth to ready)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+        assertFalse(vm.uiState.value.refreshInProgress)
+        assertTrue(live.refreshRequests.isEmpty())
+    }
+
+    @Test
+    fun `a slow first catalogue cannot hold back another exchange or round tiny imported prices to zero`() = runTest(dispatcher) {
+        val slow = MarketKey("kraken:BTC/EUR")
+        val small = MarketKey("binance:ALT/BTC")
+        val id = watchlists.ensureDefault()
+        watchlists.addItems(id, listOf(slow, small))
+        val slowGate = CompletableDeferred<Unit>()
+        val quickGate = CompletableDeferred<Unit>()
+        markets.onRefreshMarket = { exchange, _ ->
+            if (exchange == slow.exchange) slowGate.await() else {
+                quickGate.await()
+                markets.put(small, pricePrecision = 8)
+            }
+        }
+        live.states.value = mapOf(
+            slow to MarketState(loadingFirstPrice = true),
+            small to marketState(small, 0.000053112, PriceFreshness.CURRENT),
+        )
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        runCurrent()
+        fun price() = vm.uiState.value.tiles.first { it.key == small }.priceText
+        assertEquals("0.000053112", price())
+        assertEquals(setOf(slow.exchange, small.exchange), markets.refreshRequests.map { it.first }.toSet())
+        quickGate.complete(Unit)
+        advanceTimeBy(9_000)
+        runCurrent()
+        assertEquals("0.00005311", price())
+        assertEquals(PriceRefreshStatus.REFRESHING, vm.uiState.value.priceRefreshStatus)
+        slowGate.complete(Unit)
+        runCurrent()
+        assertEquals("0.00005311", price())
+        vm.onBackground()
+    }
+
+    @Test
+    fun `a pending first price cannot hide an old quote or a failure on another pair`() = runTest(dispatcher) {
+        val listId = watchlists.ensureDefault()
+        watchlists.addItems(listId, listOf(btc, eth))
+        val loading = MarketState(loadingFirstPrice = true)
+        live.states.value = mapOf(btc to loading, eth to marketState(eth, 81.0, PriceFreshness.OLD))
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.STALE, vm.uiState.value.priceRefreshStatus)
+        assertFalse(vm.uiState.value.refreshInProgress)
+        live.states.value = mapOf(btc to loading, eth to MarketState(failure = ExchangeFailureKind.RATE_LIMITED))
+        runCurrent()
+        assertEquals(PriceRefreshStatus.ERROR, vm.uiState.value.priceRefreshStatus)
+    }
+
+    @Test
+    fun `a first request that stops without a price no longer claims to be loading`() = runTest(dispatcher) {
+        val listId = watchlists.ensureDefault()
+        watchlists.addItems(listId, listOf(btc))
+        live.states.value = mapOf(btc to MarketState(loadingFirstPrice = true))
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        runCurrent()
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.REFRESHING, vm.uiState.value.priceRefreshStatus)
+        live.states.value = mapOf(btc to MarketState())
+        runCurrent()
+        assertEquals(PriceRefreshStatus.STALE, vm.uiState.value.priceRefreshStatus)
+        assertFalse(vm.uiState.value.refreshInProgress)
+        assertEquals("No data", vm.uiState.value.tiles.single().statusLabel)
+    }
+
+    @Test
     fun `known market failure is error immediately during grace`() = runTest(dispatcher) {
         val listId = watchlists.ensureDefault()
         watchlists.addItems(listId, listOf(btc))

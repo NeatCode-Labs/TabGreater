@@ -1,7 +1,7 @@
 package com.neatcode.tabgreater.feature.chart
 
 import com.neatcode.tabgreater.core.model.Candle
-import com.neatcode.tabgreater.core.model.ExchangeId
+import com.neatcode.tabgreater.core.exchange.CandlePage
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
 import kotlinx.serialization.Serializable
@@ -48,6 +48,19 @@ data class ChartRpcFailure(
 @Serializable
 data class ChartScaleState(val automatic: Boolean)
 
+enum class HistoryTarget { START, LATEST }
+
+@Serializable
+data class ChartHistory(
+    val first: Long,
+    val last: Long,
+    val count: Int,
+    val more: Boolean,
+    val loading: Boolean,
+    val failed: Boolean,
+    val earlierEnd: Long? = null,
+)
+
 @Serializable
 data class ChartDataState(
     val ready: Boolean,
@@ -78,7 +91,14 @@ data class GetBarsReq(
 data class GetBarsRes(
     val bars: List<ChartBar>,
     val hasMoreOlder: Boolean,
+    val earlierEnd: Long? = null,
 )
+
+/** Only switch away from the visible chart once the requested day has real bars. */
+class HistoryWindow internal constructor(val target: ChartTarget, internal val page: GetBarsRes) {
+    val last: ChartBar get() = page.bars.last()
+    internal fun encode(): String = ChartProtocol.json.encodeToString(GetBarsRes.serializer(), page)
+}
 
 /** `subscribeBar` request: which market and period the live bar stream should follow. */
 @Serializable
@@ -132,6 +152,7 @@ object ChartProtocol {
     const val ACTION_READY = "ready"
     const val ACTION_DATA_STATE = "dataState"
     const val ACTION_SCALE_STATE = "scaleState"
+    const val ACTION_HISTORY = "historyState"
 
     /** Notice: the user's drawings for one market changed (payload: [DrawingsPayload]). */
     const val ACTION_DRAWINGS_CHANGED = "drawingsChanged"
@@ -148,23 +169,19 @@ object ChartProtocol {
     fun parseRequest(raw: String): Req? = runCatching { json.decodeFromString<Req>(raw) }.getOrNull()
 
     /**
-     * Whether the venue can serve history older than what it just returned.
-     *
-     * Kraken has no paging parameter at all — its OHLC endpoint always answers with the newest
-     * ~720 bars and nothing older is retrievable — so it must report `false` or KLineChart keeps
-     * asking for the same window every time the user drags to the left edge.
+     * The chart prepends without deduplication. Only strictly older, unique timestamps count
+     * as progress. A thin market or a venue cap can make any nonempty page short.
      */
-    fun canPageHistory(exchange: ExchangeId): Boolean = exchange != ExchangeId.KRAKEN
-
-    /**
-     * `hasMoreOlder` for a reply of [barCount] bars to a request for [limit].
-     *
-     * Half the requested window is the cut-off: exchanges routinely return fewer bars than asked
-     * for (thin markets, aggregated timeframes), and a strict `== limit` rule would stop paging
-     * on the first short page while a `> 0` rule would loop forever at the start of history.
-     */
-    fun hasMoreOlder(exchange: ExchangeId, barCount: Int, limit: Int): Boolean =
-        canPageHistory(exchange) && limit > 0 && barCount >= limit / 2
+    internal fun historyPage(page: CandlePage, endTime: Long?): GetBarsRes {
+        val bars = page.candles.asSequence()
+            .filter { it.openTime > 0 && (endTime == null || it.openTime < endTime) }
+            .distinctBy { it.openTime }
+            .sortedBy { it.openTime }
+            .map { it.toChartBar() }
+            .toList()
+        val previous = page.earlierEnd?.takeIf { endTime != null && it in 1..endTime && bars.isEmpty() }
+        return GetBarsRes(bars, page.canLoadOlder && bars.isNotEmpty(), previous)
+    }
 
     /**
      * The exclusive upper bound to pass to `ExchangeAdapter.fetchOHLCV`: the oldest loaded bar

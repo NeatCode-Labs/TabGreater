@@ -13,7 +13,7 @@ import java.util.Date
 import java.util.Locale
 
 /** Human-facing identity for search, charts and watchlist tiles. */
-internal fun Market.displayLabel(): String = displayName?.takeIf(String::isNotBlank) ?: key.pair
+internal fun Market.displayLabel(): String = displayName?.takeIf(String::isNotBlank) ?: key.fallbackLabel
 
 /** Event identity for a watchlist card: outcome first, contract prompt next, settlement time last. */
 internal fun Market.cardDisplayLabel(): String {
@@ -40,7 +40,7 @@ internal fun Market.cardDisplayLabel(): String {
     }
     val settlementDate = eventEpoch?.let(::formatEventDate)
     val replacementDate = settlementDate ?: embeddedDate
-    val cleanedPrompt = if (useSourceTime && parsedTime != null) prompt.removeMachineTime(parsedTime) else prompt
+    val cleanedPrompt = if (useSourceTime) prompt.removeMachineTime(parsedTime) else prompt
     val segments = cleanedPrompt.split(" · ").map(String::trim).filter(String::isNotEmpty)
     val core = segments.filterNot { replacementDate != null && isEventDateSegment(it) }
         .filterNot { isPriceContract && replacementDate != null && isRedundantPeriod(it) }

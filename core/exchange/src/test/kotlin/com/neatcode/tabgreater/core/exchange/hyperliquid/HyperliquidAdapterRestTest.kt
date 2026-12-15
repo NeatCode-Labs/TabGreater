@@ -223,7 +223,7 @@ class HyperliquidAdapterRestTest {
         val req = request.getValue("req").jsonObject
         assertEquals("1m", req.getValue("interval").jsonPrimitive.content)
         assertEquals("0", req.getValue("startTime").jsonPrimitive.content)
-        assertEquals("99999", req.getValue("endTime").jsonPrimitive.content)
+        assertEquals("100000", req.getValue("endTime").jsonPrimitive.content)
     }
 
     @Test
@@ -350,7 +350,8 @@ class HyperliquidAdapterRestTest {
         """
 
         const val CANDLE_SNAPSHOT = """
-            [{"t":1000,"T":1999,"s":"BTC","i":"1m","o":"10","h":"15","l":"9","c":"12","v":"3"}]
+            [{"t":1000,"T":1999,"s":"BTC","i":"1m","o":"10","h":"15","l":"9","c":"12","v":"3"},
+             {"t":100000,"T":159999,"s":"BTC","i":"1m","o":"12","h":"15","l":"9","c":"12","v":"3"}]
         """
 
         object InstantTimes {

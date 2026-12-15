@@ -123,6 +123,8 @@ class TickerSearchViewModel(
             } catch (_: Exception) {
                 // A cached catalogue can still answer search when a venue is offline.
             }
+            // An empty cache is provisional until the refreshed first page has been read.
+            found.update { if (it.markets.isEmpty()) it.copy(pending = true) else it }
             progress.update { it.copy(loading = false) }
             catalogueRevision.value += 1
         }

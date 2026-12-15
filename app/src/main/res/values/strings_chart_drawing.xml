@@ -72,6 +72,39 @@
     <!-- Dialogs -->
     <string name="chart_draw_text_title">Text</string>
     <string name="chart_draw_delete_all_title">Delete all drawings?</string>
-    <string name="chart_draw_delete_all_body">Every drawing on %1$s will be removed. This cannot be undone.</string>
+    <string name="chart_draw_delete_all_body">Every drawing on %1$s will be removed.</string>
+    <string name="chart_draw_favorites">Favorites</string>
+    <string name="chart_draw_favorite_add">Add %1$s to favorites</string>
+    <string name="chart_draw_favorite_remove">Remove %1$s from favorites</string>
+    <string name="chart_draw_precision">Precision cursor</string>
+    <string name="chart_draw_tip">Drag anywhere to aim. Tap or use the check mark to set each point. To edit, select a drawing, tap a point and drag anywhere. Hold a tool to favorite it.</string>
+    <string name="chart_draw_direct_tip">Tap to place each point. To edit, select a drawing, tap a point and drag anywhere. Hold a tool to favorite it.</string>
+    <string name="chart_draw_undo">Undo last change</string>
+    <string name="chart_draw_redo">Redo change</string>
+    <string name="chart_draw_place">Set point</string>
+    <string name="chart_draw_done">Finish drawing</string>
+    <string name="chart_draw_deselect">Deselect drawing</string>
+    <string name="chart_draw_points">Edit points</string>
+    <string name="chart_draw_point">Edit point</string>
+    <string name="chart_draw_drag">Drag anywhere</string>
+    <string name="chart_draw_next_point">Next point</string>
+    <string name="chart_draw_edit_progress">%1$d/%2$d</string>
+    <string name="chart_draw_apply_point">Save point changes</string>
+    <string name="chart_draw_cancel_point">Cancel point changes</string>
+    <string name="chart_draw_previous">Previous point</string>
+    <string name="chart_draw_finish">Finish wave</string>
+    <string name="chart_draw_style">Drawing style</string>
+    <string name="chart_draw_color">Color</string>
+    <string name="chart_draw_width">Width</string>
+    <string name="chart_draw_line_style">Line style</string>
+    <string name="chart_draw_solid">Solid line</string>
+    <string name="chart_draw_width_value">%1$d px</string>
+    <string name="chart_draw_close_style">Close style controls</string>
+    <string name="chart_draw_dashed">Dashed line</string>
+    <string name="chart_draw_last">Use last drawing tool</string>
+    <string name="chart_draw_progress">%1$s · %2$d/%3$d</string>
+    <string-array name="chart_draw_palette">
+        <item>Blue</item><item>Green</item><item>Red</item><item>Gold</item><item>Purple</item><item>Gray</item>
+    </string-array>
     <string name="chart_draw_delete_all_confirm">Delete</string>
 </resources>

@@ -29,7 +29,9 @@ WorkManager, Glance, WebKit, Core SplashScreen) — Apache License 2.0, The Andr
 OkHttp — Apache License 2.0, Square, Inc.
 Koin — Apache License 2.0, Kotzilla and contributors
 
-Market data is fetched by the app directly from the public APIs of Binance, Gate.io, Hyperliquid,
-Kraken, KuCoin and MEXC. The list of popular pairs is powered by CoinGecko. Exchange names are trademarks
-of their respective owners. TabGreater is an independent project and is not affiliated with,
-endorsed by or sponsored by any exchange or data provider.
+The app fetches market data directly from the public APIs of Binance, Gate.io, Hyperliquid,
+Kraken, KuCoin and MEXC, and uses public archives from Binance, Gate.io and Kraken for
+supported history. Popular pairs and TabGreater's daily market indices are powered by
+CoinGecko's public market-cap ranking. TabGreater calculates these indices on the device.
+Exchange names are trademarks of their respective owners. TabGreater is an independent
+project and is not affiliated with, endorsed by or sponsored by any exchange or data provider.

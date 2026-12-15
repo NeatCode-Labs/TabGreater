@@ -15,6 +15,66 @@ import java.time.ZoneId
 class WidgetRenderModelTest {
 
     @Test
+    fun `Binance perpetual shows exactly one contract suffix even during cold startup`() {
+        val key = MarketKey("binance:PERP_BTC/USDT")
+        val config = CONFIG.copy(key = key)
+        val market = Market(key, "BTCUSDT", 1, instrumentKind = InstrumentKind.PERPETUAL, displayName = "BTC/USDT.P")
+        for (meta in listOf(null, market)) {
+            val model = WidgetModelFactory.build(config, null, 1, emptyList(), NOW, market = meta)
+            assertEquals("BTC/USDT.P", model.pair)
+        }
+    }
+
+    @Test
+    fun `index widget shows percentage and measures freshness from its daily sample`() {
+        val key = MarketKey("indices:BTC.D/PCT")
+        val config = CONFIG.copy(key = key)
+        val tick = Ticker(key, 53.854, timestamp = NOW - 3_600_000L)
+        val model = WidgetModelFactory.build(config, tick, 2, emptyList(), NOW)
+        assertEquals("53.85%", model.price)
+        assertEquals("BTC.D", model.pair)
+        assertFalse(model.stale)
+        assertFalse(model.hasChange)
+        assertTrue(WidgetModelFactory.build(config, tick, 2, emptyList(), NOW + 86_400_000L).stale)
+    }
+
+    @Test
+    fun `widget and preview never infer daily change from a partial series or draw placeholder history`() {
+        val config = CONFIG.copy(key = MarketKey("indices:BTC.D/PCT"))
+        val tick = Ticker(config.key, 53.0, timestamp = NOW)
+        val first = WidgetModelFactory.build(config, tick, 2, listOf(53f), NOW, ZoneId.of("UTC"))
+        assertFalse(first.hasSparkline)
+        assertFalse(first.hasChange)
+        assertEquals(PriceFormat.NO_VALUE, first.change)
+        assertEquals("Daily · ${first.updatedLabel}", first.detailLine { error("Time without a date") })
+        assertTrue(first.updatedLabel.endsWith("14:05"))
+        assertFalse(first.copy(spark = emptyList()).hasSparkline)
+        assertFalse(first.copy(spark = listOf(52f, 53f)).hasSparkline)
+        val partial = first.copy(spark = listOf(52f, 54f, 53f))
+        assertTrue(partial.hasSparkline)
+        assertEquals("BTC.D · 2D chart", partial.chartTitle)
+        assertFalse(partial.copy(showSparkline = false).hasSparkline)
+        assertEquals("BTC.D", partial.copy(showSparkline = false).chartTitle)
+        val month = List(31) { 56f - 0.1f * it }
+        val model = WidgetModelFactory.build(config, tick, 2, month, NOW)
+        val scheme = WidgetPalette.of(config.blendedArgb)
+        assertEquals("BTC.D · 30D chart", model.chartTitle)
+        assertFalse(model.hasChange)
+        assertEquals(scheme.secondary, model.sparkColor(scheme))
+        val gain = WidgetModelFactory.build(config, tick.copy(changePct24h = 1.0), 2, month, NOW)
+        assertEquals("+1.00%", gain.change)
+        assertEquals(scheme.secondary, gain.sparkColor(scheme))
+        val pair = build(ticker(), spark = listOf(52f, 53f))
+        assertTrue(pair.hasSparkline)
+        assertEquals(pair.pair, pair.chartTitle)
+        assertEquals(scheme.up, pair.sparkColor(scheme))
+        assertTrue(WidgetModelFactory.build(config, tick.copy(timestamp = NOW + 1), 2, emptyList(), NOW).stale)
+        val empty = WidgetModelFactory.build(config, null, 2, emptyList(), NOW)
+        assertEquals(PriceFormat.NO_VALUE, empty.price)
+        assertEquals("Daily", empty.detailLine { error("Missing timestamp") })
+    }
+
+    @Test
     fun `price uses the market precision and en-US grouping`() {
         val model = build(ticker(last = 65_609.7031), precision = 2)
 
@@ -31,10 +91,9 @@ class WidgetRenderModelTest {
     }
 
     @Test
-    fun `a missing instrument list falls back to two decimals above one and eight below`() {
-        assertEquals(2, WidgetModelFactory.fallbackPrecision(65_609.70))
-        assertEquals(8, WidgetModelFactory.fallbackPrecision(0.00012412))
-        assertEquals(2, WidgetModelFactory.fallbackPrecision(null))
+    fun `a missing instrument list preserves prices above and below one`() {
+        assertEquals("2.501", build(ticker(last = 2.501), precision = null).price)
+        assertEquals("0.0₈12", build(ticker(last = 1.2e-9), precision = null).price)
         assertEquals("0.0₃12412", build(ticker(last = 0.00012412), precision = null).price)
     }
 

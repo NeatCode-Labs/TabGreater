@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
@@ -27,7 +28,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.BinanceFuturesPrice
+import com.neatcode.tabgreater.core.model.BinanceOpenInterest
+import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.Timeframe
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -65,8 +71,19 @@ fun ChartView(
     drawingCommand: DrawingCommand? = null,
     onDrawingCommandHandled: (DrawingCommand) -> Unit = {},
     debuggable: Boolean = false,
+    priceSource: BinanceFuturesPrice? = null,
+    interest: List<BinanceOpenInterest> = emptyList(),
+    indexSeries: IndexChartSeries? = null,
+    historyTarget: HistoryTarget? = null,
+    window: HistoryWindow? = null,
+    onHistoryHandled: () -> Unit = {},
 ) {
-    val target = remember(market, timeframe) { ChartTarget(market.key, timeframe) }
+    require((market.key.exchange == ExchangeId.INDICES) == (indexSeries != null))
+    if (indexSeries != null) {
+        require(indexSeries.index.key == market.key && indexSeries.timeframe == timeframe && priceSource == null)
+    }
+    val target = ChartTarget(market.key, timeframe, priceSource, window?.target?.before)
+    require(window == null || (window.target == target && indexSeries == null))
     val cacheGeneration = ChartWebViewCache.generation
     when (remember(cacheGeneration) { ChartWebViewCache.supportStatus() }) {
         ChartWebViewSupport.UNSUPPORTED -> {
@@ -84,14 +101,20 @@ fun ChartView(
     // A renderer crash (or a trim while the screen was away) destroys the cached WebView; the
     // cache bumps its generation and the whole subtree below is rebuilt around a fresh instance.
     // `key` rather than `remember(generation)`: AndroidView's factory only runs for a new node.
-    key(cacheGeneration) {
+    key(cacheGeneration, LocalConfiguration.current.densityDpi) {
         ChartCanvas(
             market = market,
+            priceSource = priceSource,
+            interest = interest,
+            indexSeries = indexSeries,
             timeframe = timeframe,
             indicators = indicators,
             candleType = candleType,
             logScale = logScale,
             autoScaleTick = autoScaleTick,
+            historyTarget = historyTarget,
+            window = window,
+            onHistoryHandled = onHistoryHandled,
             bridge = bridge,
             modifier = modifier,
             magnetMode = magnetMode,
@@ -107,11 +130,17 @@ fun ChartView(
 @Composable
 private fun ChartCanvas(
     market: Market,
+    priceSource: BinanceFuturesPrice?,
+    interest: List<BinanceOpenInterest>,
+    indexSeries: IndexChartSeries?,
     timeframe: Timeframe,
     indicators: List<IndicatorSpec>,
     candleType: CandleType,
     logScale: Boolean,
     autoScaleTick: Int,
+    historyTarget: HistoryTarget?,
+    window: HistoryWindow?,
+    onHistoryHandled: () -> Unit,
     bridge: ChartBridge,
     modifier: Modifier,
     magnetMode: MagnetMode,
@@ -130,13 +159,13 @@ private fun ChartCanvas(
     }
     val webView = webViewResult.getOrNull()
     if (webView == null) {
-        LaunchedEffect(bridge, market, timeframe, webViewResult) {
-            bridge.reportUnavailable(ChartTarget(market.key, timeframe))
+        LaunchedEffect(bridge, market, timeframe, priceSource, window, webViewResult) {
+            bridge.reportUnavailable(ChartTarget(market.key, timeframe, priceSource, window?.target?.before))
         }
         return
     }
     val hostToken = remember { bridge.attachHost() }
-    var booted by remember { mutableStateOf(false) }
+    var booted by remember(market, timeframe, priceSource, indexSeries, window) { mutableStateOf(false) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     // Read by the market effect without restarting it: restored drawings take the current magnet.
     val currentMagnet by rememberUpdatedState(magnetMode)
@@ -157,8 +186,8 @@ private fun ChartCanvas(
 
     // The 10 s budget counts only foreground time. Stopping the Activity cancels this wait and the
     // remaining budget resumes on the next STARTED transition.
-    LaunchedEffect(market, timeframe, webView, hostToken) {
-        val target = ChartTarget(market.key, timeframe)
+    LaunchedEffect(market, timeframe, priceSource, webView, hostToken, indexSeries, window) {
+        val target = ChartTarget(market.key, timeframe, priceSource, window?.target?.before)
         val targetToken = bridge.onMarketChanged(target, hostToken)
         val pageToken = bridge.activePageToken
         var remainingMs = HANDSHAKE_TIMEOUT_MS
@@ -179,22 +208,37 @@ private fun ChartCanvas(
                 }
 
                 if (!bridge.isCurrentHost(hostToken)) return@repeatOnLifecycle
-                val symbol = ChartProtocol.json.encodeToString(ChartSymbol.serializer(), market.toChartSymbol())
+                val base = market.toChartSymbol().let { indexSeries?.symbol(it) ?: it }
+                // Include price basis in the series id, keeping drawings keyed by the actual contract.
+                val series = if (priceSource == null) base else base.copy(
+                    instId = "${base.instId}:${priceSource.name}",
+                    displayLabel = "${base.displayLabel ?: base.ticker} · ${priceSource.name.lowercase().replaceFirstChar { it.uppercase() }}",
+                    pricePrecision = (market.pricePrecision + 2).coerceAtMost(12),
+                )
+                val active = if (window == null) series else series.copy(
+                    instId = "${series.instId}:${window.target.before}",
+                    displayLabel = "${series.displayLabel ?: series.ticker} · History",
+                )
+                val symbol = ChartProtocol.json.encodeToString(ChartSymbol.serializer(), active)
                 val period = ChartProtocol.json.encodeToString(ChartPeriod.serializer(), ChartPeriods.of(timeframe))
                 // KLineChart renders `{span:1,type:'minute'}` as a bare "1"; the legend gets our own label.
                 val label = ChartProtocol.json.encodeToString(String.serializer(), timeframe.label)
+                val samples = indexSeries?.encode() ?: "null"
+                val dated = window?.encode() ?: "null"
                 // The page first flushes outgoing drawings, then adopts these ownership tokens for
                 // every ensuing RPC, state notice and live-bar subscription.
                 val script = "(function(){if(!window.tg||typeof tg.setMarket!=='function')return false;" +
                     "${currentAppearance.applyScript};" +
-                    "return tg.setMarket($symbol,$period,$label,$hostToken,$targetToken)===true;})()"
+                    "return tg.setMarket($symbol,$period,$label,$hostToken,$targetToken,$samples,$dated)===true;})()"
                 if (!webView.evalAwait(script)) {
                     ChartWebViewCache.onStartupFailure(webView, hostToken, targetToken, pageToken)
                     return@repeatOnLifecycle
                 }
                 if (!bridge.isCurrentHost(hostToken)) return@repeatOnLifecycle
                 // The page holds the set until this market's first bars are on the canvas.
-                webView.eval("window.tg&&tg.setDrawings(${bridge.drawingsPayloadFor(market, currentMagnet)})")
+                val drawings = bridge.drawingsPayloadFor(market, currentMagnet)
+                if (!bridge.isCurrentHost(hostToken)) return@repeatOnLifecycle
+                webView.eval("window.tg&&tg.setDrawings($drawings)")
                 configured = true
                 booted = true
             } finally {
@@ -214,11 +258,25 @@ private fun ChartCanvas(
         val payload = ChartProtocol.json.encodeToString(JsIndicatorSpec.listSerializer, indicators.map(::JsIndicatorSpec))
         webView.eval("tg.setIndicators($payload)")
     }
+    LaunchedEffect(interest, booted) {
+        if (!booted || !bridge.isCurrentHost(hostToken)) return@LaunchedEffect
+        val rows = withContext(Dispatchers.Default) {
+            interest.filter { it.quantity.isFinite() && it.quantity >= 0.0 }
+                .joinToString(prefix = "[", postfix = "]") { "[${it.timestamp},${it.quantity}]" }
+        }
+        if (!bridge.isCurrentHost(hostToken)) return@LaunchedEffect
+        webView.eval("window.tg&&tg.setInterest($rows,${timeframe.millis})")
+    }
     LaunchedEffect(candleType, booted) {
         if (booted) webView.eval("tg.setCandleType('${candleType.jsValue}')")
     }
     LaunchedEffect(logScale, booted) {
         if (booted) webView.eval("tg.setScale('${if (logScale) "log" else "normal"}')")
+    }
+    LaunchedEffect(historyTarget, booted) {
+        if (historyTarget == null || !booted || !bridge.isCurrentHost(hostToken)) return@LaunchedEffect
+        webView.eval("window.tg&&tg.navigateHistory(${historyTarget == HistoryTarget.START})")
+        onHistoryHandled()
     }
     LaunchedEffect(autoScaleTick) {
         if (booted && autoScaleTick > 0) webView.eval("tg.resetAutoScale()")

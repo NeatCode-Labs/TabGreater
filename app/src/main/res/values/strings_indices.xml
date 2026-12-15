@@ -1,0 +1,35 @@
+<resources>
+    <string name="index_header_short">INDICES</string>
+    <string name="index_basket">Share of the top 125</string>
+    <string name="index_source">Powered by CoinGecko</string>
+    <string name="index_overview">Overview</string>
+    <string name="index_overview_title">%1$s · Overview</string>
+    <string name="index_updated">Snapshot · %1$s</string>
+    <string name="index_source_updated">Source update · %1$s</string>
+    <string name="index_wait">Loading the daily market snapshot…</string>
+    <string name="index_missing">No complete snapshot yet. A full ranking of 125 assets is required.</string>
+    <string name="index_next">Next refresh available %1$s</string>
+    <string name="index_stale">Previous snapshot · %1$s</string>
+    <string name="index_archived">Showing archived data through %1$s</string>
+    <string name="index_daily_samples">Daily data · %1$s UTC</string>
+    <string name="index_daily_archive">Archive · %1$s UTC</string>
+    <string name="index_daily_previous">Last update · %1$s UTC</string>
+    <string name="index_through">Chart through %1$s UTC</string>
+    <string name="index_chart_gap">Missing observations split the chart. Open another range to analyse it separately.</string>
+    <string name="index_daily_type">1D shows a line. One reading per day cannot capture daily highs and lows. Use 1W or 1M for candles built from daily readings.</string>
+    <string name="index_no_volume">No volume</string>
+    <string name="index_needs_range">Use 1W or 1M</string>
+    <plurals name="index_needs_bars">
+        <item quantity="one">Needs %1$d bar</item>
+        <item quantity="other">Needs %1$d bars</item>
+    </plurals>
+    <string name="index_analysis_limits">The chart uses billions of USD for market cap and percent for dominance. These indices have no trading volume.</string>
+    <string name="index_first">One daily reading is available. The chart needs two consecutive days.</string>
+    <string name="index_disconnected">These readings are separated by gaps. The chart needs at least two consecutive periods.</string>
+    <string name="index_note">We use 125 assets to match the size of TradingView’s TOTAL basket. TabGreater uses CoinGecko’s USD market cap ranking, including stablecoins, so the assets and values can differ. Dominance is a share of TOTAL.</string>
+    <string name="index_candle_limits">Weekly and monthly candles use the first, highest, lowest and last daily readings. They can miss intraday extremes. A candle needs two readings. The count shows days sampled out of the full period. Weeks start on Monday in UTC.</string>
+    <string name="index_method">How these indices work</string>
+    <string name="index_others">Rest</string>
+    <string name="index_top_ten">Top 10</string>
+    <string name="index_usd_value">%1$s USD</string>
+</resources>

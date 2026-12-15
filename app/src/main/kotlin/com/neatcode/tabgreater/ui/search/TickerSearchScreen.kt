@@ -166,13 +166,13 @@ fun TickerSearchScreen(
                 .navigationBarsPadding(),
         ) {
             if (state.results.isEmpty()) {
-                if (!state.pending) {
+                if (!state.pending || state.loading) {
                     Column(
                         modifier = Modifier.align(Alignment.Center),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         EmptyResults(state = state)
-                        if (state.pageError) {
+                        if (!state.pending && state.pageError) {
                             TextButton(onClick = viewModel::retrySearch) {
                                 Text(stringResource(R.string.search_retry))
                             }
@@ -228,10 +228,13 @@ fun TickerSearchScreen(
     }
 }
 
-/**
- * The results area stays calm while a new filter request is pending and explains how to begin
- * when the full catalogue is not filtered yet.
- */
+internal fun TickerSearchUiState.emptyMessage(): Int = when {
+    pageError && !pending -> R.string.search_failed
+    loading -> R.string.search_loading
+    query.isNotBlank() || instrumentKind != null || source != null -> R.string.search_no_match
+    else -> R.string.search_hint
+}
+
 @Composable
 private fun EmptyResults(
     state: TickerSearchUiState,
@@ -239,10 +242,7 @@ private fun EmptyResults(
 ) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            text = stringResource(
-                if (state.query.isNotBlank() || state.instrumentKind != null || state.source != null
-                ) R.string.search_no_match else R.string.search_hint,
-            ),
+            text = stringResource(state.emptyMessage()),
             style = TGType.body,
             // The hint can wrap at large font scales; keep it clear of the screen edges.
             textAlign = TextAlign.Center,

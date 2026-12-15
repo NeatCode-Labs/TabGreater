@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.neatcode.tabgreater.core.model.IndexSample
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.SerializationException
@@ -18,7 +19,11 @@ private val Context.popularPairsDataStore: DataStore<Preferences> by
     preferencesDataStore(name = "popular_pairs")
 
 /** A ranking that was written to disk, with the wall clock at which it was fetched. */
-data class CachedPopularPairs(val pairs: List<String>, val fetchedAtMs: Long)
+data class CachedPopularPairs(
+    val pairs: List<String>,
+    val fetchedAtMs: Long,
+    val history: List<IndexSample> = emptyList(),
+)
 
 /**
  * Disk cache of the quick-add ranking. [PopularPairsRepository] depends on this interface so the
@@ -28,8 +33,8 @@ interface PopularPairsCache {
     /** The stored ranking, or `null` when nothing usable has been written yet. */
     suspend fun read(): CachedPopularPairs?
 
-    /** Replaces the stored ranking. A failed write is swallowed: the next open simply refetches. */
-    suspend fun write(pairs: List<String>, fetchedAtMs: Long)
+    /** Replaces the stored ranking. A failed write leaves the previous disk copy intact. */
+    suspend fun write(ranking: CachedPopularPairs)
 }
 
 /**
@@ -37,9 +42,37 @@ interface PopularPairsCache {
  * a corrupt ranking can never take the app settings down with it. The pairs are stored as a JSON
  * array because their order *is* the ranking (a string set would lose it).
  */
-class PopularPairsStore(private val context: Context) : PopularPairsCache {
+class PopularPairsStore internal constructor(
+    private val store: DataStore<Preferences>,
+) : PopularPairsCache, RankingRequestWindow {
+    constructor(context: Context) : this(context.popularPairsDataStore)
 
-    private val store: DataStore<Preferences> get() = context.popularPairsDataStore
+    override suspend fun reserve(atMs: Long): Boolean {
+        var reserved = false
+        try {
+            store.edit { prefs ->
+                // Older installs have a successful refresh timestamp but no attempt timestamp.
+                val previous = prefs[Keys.LAST_ATTEMPT] ?: prefs[Keys.FETCHED_AT]
+                if (previous == null || atMs - previous !in 0 until PopularPairsRepository.REFRESH_INTERVAL_MS) {
+                    prefs[Keys.LAST_ATTEMPT] = atMs
+                    reserved = true
+                }
+            }
+        } catch (_: IOException) {
+            return false // Never issue a request we cannot account for after a restart.
+        }
+        return reserved
+    }
+
+    override suspend fun releaseUnsent(atMs: Long) {
+        try {
+            store.edit { prefs ->
+                if (prefs[Keys.LAST_ATTEMPT] == atMs) prefs.remove(Keys.LAST_ATTEMPT)
+            }
+        } catch (_: IOException) {
+            // Keep the reservation until it expires.
+        }
+    }
 
     override suspend fun read(): CachedPopularPairs? {
         val prefs = store.data
@@ -52,22 +85,32 @@ class PopularPairsStore(private val context: Context) : PopularPairsCache {
         } catch (e: SerializationException) {
             return null
         }
-        return if (pairs.isEmpty()) null else CachedPopularPairs(pairs, fetchedAt)
+        val history = try {
+            prefs[Keys.HISTORY]?.let { Json.decodeFromString<List<IndexSample>>(it) }.orEmpty()
+                .filter { it.fetchedAtMs in 1..fetchedAt && it.caps.valid }
+                .distinctBy { it.fetchedAtMs }.sortedBy { it.fetchedAtMs }
+        } catch (_: SerializationException) {
+            emptyList()
+        }
+        return if (pairs.isEmpty()) null else CachedPopularPairs(pairs, fetchedAt, history)
     }
 
-    override suspend fun write(pairs: List<String>, fetchedAtMs: Long) {
+    override suspend fun write(ranking: CachedPopularPairs) {
         try {
             store.edit { prefs ->
-                prefs[Keys.PAIRS] = Json.encodeToString(pairs)
-                prefs[Keys.FETCHED_AT] = fetchedAtMs
+                prefs[Keys.PAIRS] = Json.encodeToString(ranking.pairs)
+                prefs[Keys.FETCHED_AT] = ranking.fetchedAtMs
+                prefs[Keys.HISTORY] = Json.encodeToString(ranking.history)
             }
         } catch (e: IOException) {
-            // Nothing to recover: the ranking is a convenience, and the next open refetches it.
+            // The repository keeps this ranking in memory.
         }
     }
 
     private object Keys {
         val PAIRS = stringPreferencesKey("pairs")
+        val HISTORY = stringPreferencesKey("index_samples")
         val FETCHED_AT = longPreferencesKey("fetched_at")
+        val LAST_ATTEMPT = longPreferencesKey("last_attempt")
     }
 }

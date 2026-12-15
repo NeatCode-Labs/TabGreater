@@ -57,20 +57,28 @@
         android:orientation="horizontal">
 
         <TextView
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_weight="1.6"
+            android:autoSizeMaxTextSize="18sp"
+            android:autoSizeMinTextSize="10sp"
+            android:autoSizeStepGranularity="1sp"
+            android:autoSizeTextType="uniform"
             android:maxLines="1"
             android:text="@string/widget_preview_price"
             android:textColor="@color/tg_widget_text_primary"
             android:textSize="18sp" />
 
-        <!-- The change takes the slack and sits at the far end: RemoteViews does not allow a
-             Space, and this preview is inflated under those restrictions. -->
+        <!-- Give the complete percentage a share even in a two-cell launcher preview. -->
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="4dp"
             android:layout_weight="1"
+            android:autoSizeMaxTextSize="13sp"
+            android:autoSizeMinTextSize="10sp"
+            android:autoSizeStepGranularity="1sp"
+            android:autoSizeTextType="uniform"
             android:gravity="end"
             android:maxLines="1"
             android:text="@string/widget_preview_change"

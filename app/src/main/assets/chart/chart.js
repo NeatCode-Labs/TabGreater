@@ -20,7 +20,7 @@
   var SUB_PANE = 'tg_sub_';                 // our own stable sub-pane ids
   var FAM = 'Roboto, "Helvetica Neue", sans-serif';
   var INIT_LIMIT = 500;
-  var PAGE_LIMIT = 300;
+  var PAGE_LIMIT = 1000;
   var RPC_TIMEOUT = 20000;
   var INIT_RETRY_DELAYS = [1000, 2000, 4000];   // three retries for 'init'; see dataLoader.getBars
 
@@ -33,6 +33,16 @@
   var sub = null;                           // { gen: n, callback: fn }
   var candleType = 'candle_solid';
   var marketTitle = '{ticker} · {period}';
+  var indexPoints = null, dailyIndex = false, tradingBarSpace = null;
+  var indexFit = null;
+
+  function candleLegend() {
+    if (dailyIndex) { return [{ title: 'Snapshot ', value: '{close}' }]; }
+    var labels = [{ title: 'O', value: '{open}' }, { title: 'H', value: '{high}' },
+                  { title: 'L', value: '{low}' }, { title: 'C', value: '{close}' }];
+    if (indexPoints) { labels.push({ title: '', value: '{samples}d' }); }
+    return labels;
+  }
 
   /* ------------------------------------------------------------------ RPC */
 
@@ -195,7 +205,11 @@
     root.dataset.theme = mode;
     root.style.setProperty('--chart-background', background);
     theme = mode === 'light' ? LIGHT_THEME : DARK_THEME;
-    if (chart !== null) { chart.setStyles(buildStyles(theme)); }
+    if (chart !== null) {
+      chart.setStyles(buildStyles(theme));
+      ours().forEach(function (o) { if (o.tgStyle) applyStyle(o, o.tgStyle); });
+      fitLayout();
+    }
   }
 
   function buildStyles(t) {
@@ -224,15 +238,15 @@
         },
         priceMark: {
           show: true,
-          // 9 px, not 10: the high mark sits in the top-left corner the OHLC legend also occupies.
+          // fitLayout also checks the space available above the highest candle.
           high: { show: true, color: t.axisText, textSize: 9, textFamily: FAM, textOffset: 5 },
           low:  { show: true, color: t.axisText, textSize: 9, textFamily: FAM, textOffset: 5 },
           last: {
-            show: true, compareRule: 'current_open',
+            show: true, compareRule: dailyIndex ? 'previous_close' : 'current_open',
             upColor: t.lastTag, downColor: t.down, noChangeColor: t.axisText,
             line: { show: true, style: 'dashed', dashedValue: [4, 4], size: 1 },
             text: { show: true, style: 'fill', size: 11, family: FAM, weight: 'normal',
-                    color: '#FFFFFF', borderRadius: 2, borderSize: 0, borderColor: 'transparent',
+                    color: t === DARK_THEME ? background : '#FFFFFF', borderRadius: 2, borderSize: 0, borderColor: 'transparent',
                     paddingLeft: 4, paddingRight: 4, paddingTop: 3, paddingBottom: 3 }
           }
         },
@@ -247,8 +261,7 @@
           legend: { size: 10, family: FAM, weight: 'normal', color: t.text,
                     marginLeft: 6, marginTop: 2, marginRight: 3, marginBottom: 2,
                     defaultValue: '—',
-                    template: [ { title: 'O', value: '{open}' }, { title: 'H', value: '{high}' },
-                                { title: 'L', value: '{low}' },  { title: 'C', value: '{close}' } ] },
+                    template: candleLegend() },
           features: []
         }
       },
@@ -336,13 +349,63 @@
 
   /* --------------------------------------------------------- data loader */
 
-  /* One attempt of a getBars round. A failure is NOT terminal:
+  // Jump in pages on long periods. On intraday charts a jump reaches the beginning of
+  // the current buffer, and the normal left-edge loader brings in the preceding page.
+  // Never spool years of minute bars in response to a single tap.
+  var seek = 0, pageBusy = false, olderAvailable = false, pageFailed = false;
+  var datedWindow = null, earlierEnd = null;
+  function reportHistory() {
+    var rows = chart && chart.getDataList();
+    if (rows && rows.length) notice('historyState', {
+      first: rows[0].timestamp, last: rows[rows.length-1].timestamp, count: rows.length,
+      more: olderAvailable, loading: pageBusy || seek > 0, failed: pageFailed, earlierEnd: earlierEnd
+    });
+  }
+  function stopSeek() {
+    if (seek) { seek = 0; reportHistory(); }
+  }
+  ['touchstart','mousedown','wheel'].forEach(function (name) {
+    window.addEventListener(name, stopSeek, {capture:true, passive:true});
+  });
+  function goEarlier() {
+    if (!seek || !chart || pageBusy) return;
+    var n = chart.getDataList().length, area = plotArea();
+    if (!n || !area) { stopSeek(); return; }
+    var right = Math.max(0, Math.floor(area.width / chart.getBarSpace().bar) - 2);
+    seek--;
+    if (!olderAvailable) seek = 0;
+    // scrollToDataIndex aligns the requested bar with the right edge.
+    if (n <= right && !olderAvailable) chart.scrollToRealTime();
+    else chart.scrollToDataIndex(Math.min(n - 1, right));
+    if (!pageBusy) seek = 0;
+    reportHistory();
+  }
+  function navigateHistory(earlier) {
+    if (!chart || progress() || input.editingPoint() >= 0) return;
+    input.stopFling();
+    deselect(); stateSoon();
+    tg.resetAutoScale();
+    seek = 0;
+    if (!earlier) {
+      chart.scrollToRealTime();
+      reportHistory();
+      return;
+    }
+    // A finite burst also bounds the cost of listings with long runs of sparse pages.
+    seek = ['day','week','month'].indexOf(chart.getPeriod().type) >= 0 ? 12 : 1;
+    goEarlier();
+  }
+
+  /* One attempt of a getBars round.
      - 'init'      : retried with backoff, because klinecharts clears _dataList on an empty init
                      reply and nothing else would ever ask again.
-     - 'forward'   : answered with more.forward = true, so the next drag to the left edge retries.
+     - 'forward'   : keep retryable failures pageable on the next drag to the left edge.
                      That is loop-safe — _addData skips _adjustVisibleRange for an empty array.
      Every path ends in exactly one params.callback(), or the store stays _loading forever. */
   function requestBars(params, gen, attempt) {
+    if (params.type === 'forward') {
+      pageBusy = true; pageFailed = false; reportHistory();
+    }
     rpc('getBars', {
       exchange:  params.symbol.exchange,
       ticker:    params.symbol.ticker,
@@ -354,10 +417,15 @@
       limit:     params.type === 'init' ? INIT_LIMIT : PAGE_LIMIT
     }).then(function (res) {
       if (gen !== generation) { return; }        // stale: symbol/period changed mid-flight
+      pageBusy = false; pageFailed = false;
+      olderAvailable = !!(res && res.hasMoreOlder && res.bars && res.bars.length);
+      earlierEnd = (res && res.earlierEnd) || null;
       params.callback((res && res.bars) || [], {
-        forward:  !!(res && res.hasMoreOlder),   // more history available to the left
+        forward:  olderAvailable,
         backward: false                          // we never page forward past "now"
       });
+      reportHistory();
+      if (seek) requestAnimationFrame(function () { if (gen === generation) goEarlier(); });
       if (params.type === 'init') {
         notice('dataState', { ready: true });
       }
@@ -390,7 +458,9 @@
         note('error', 'getBars init gave up after ' + (attempt + 1) + ' tries');
         params.callback([], false);
       } else {
-        params.callback([], { forward: true, backward: false });
+        seek = 0; pageBusy = false; pageFailed = true; olderAvailable = !!err.retryable;
+        params.callback([], { forward: olderAvailable, backward: false });
+        reportHistory();
       }
     });
   }
@@ -405,11 +475,35 @@
         if (clearSeriesOnSwap && params.type === 'init') { params.callback([], false); }
         return;
       }
+      if (indexPoints) {
+        if (params.type !== 'init') { params.callback([], false); return; }
+        // Even the area renderer needs bounds for its price axis and drawing magnets.
+        // Each daily point has just one snap level, and the tooltip only reports that value.
+        var points = dailyIndex ? indexPoints.map(function (p) {
+          return { timestamp: p.timestamp, close: p.close, open: p.close, high: p.close, low: p.close };
+        }) : indexPoints;
+        params.callback(points, false);
+        reportHistory();
+        barsDelivered(generation);
+        notice('dataState', { ready: true });
+        return;
+      }
+      if (datedWindow && params.type === 'init') {
+        // The native date picker verified this day before switching. Do not fetch it twice,
+        // subscribe to live bars, or join across a missing interval.
+        olderAvailable = !!datedWindow.hasMoreOlder;
+        params.callback(datedWindow.bars.slice(), {forward: olderAvailable, backward: false});
+        reportHistory();
+        barsDelivered(generation);
+        notice('dataState', {ready: true});
+        return;
+      }
+      if (params.type === 'backward') { params.callback([], false); return; }
       requestBars(params, generation, 0);
     },
 
     subscribeBar: function (params) {
-      if (loaderMuted) { return; }                 // clearing is not a successful data load
+      if (loaderMuted || indexPoints || datedWindow) { return; }
       sub = { gen: generation, callback: params.callback };
       rpc('subscribeBar', {
         exchange: params.symbol.exchange,
@@ -421,6 +515,7 @@
     },
 
     unsubscribeBar: function () {
+      if (!sub) { return; }
       sub = null;
       rpc('unsubscribeBar', {})['catch'](function () {});
     }
@@ -448,16 +543,81 @@
       var v = row[fig.key];
       var text = '—';
       if (typeof v === 'number' && isFinite(v)) {
-        text = ind.shouldFormatBigNumber ? formatCompact(v) : formatPrice(v, ind.precision);
+        text = ind.id === oiId ? formatInterest(v, 3) :
+          (ind.shouldFormatBigNumber ? formatCompact(v) : formatPrice(v, ind.precision));
       }
       legends.push({ title: { text: fig.title, color: theme.text }, value: { text: text, color: theme.text } });
     });
     return {
-      name: ind.shortName,
+      name: ind.id === oiId ? '' : ind.shortName,
       calcParamsText: calcParams.length > 0 ? '(' + calcParams.join(',') + ')' : '',
       legends: legends,
       features: []
     };
+  }
+
+  // The built-in renderer joins lines only after two segments exist. Show the first real
+  // result as a dot, or the first two as one segment, without extending them into earlier bars.
+  function drawShortSeries(params) {
+    var ind = params.indicator, result = ind.result || [], last = result.length - 1;
+    if (last < 0) return false;
+    var ctx = params.ctx, x = params.xAxis.convertToPixel(last), line = 0;
+    ind.figures.forEach(function (fig) {
+      if (fig.type !== 'line') return;
+      var color = theme.lines[line++ % theme.lines.length], key = fig.key;
+      var v = result[last][key], previous = (result[last - 1] || {})[key];
+      if (!num(v) || num((result[last - 2] || {})[key])) return;
+      var y = params.yAxis.convertToPixel(v);
+      ctx.beginPath();
+      if (num(previous)) {
+        ctx.strokeStyle = color;
+        ctx.moveTo(params.xAxis.convertToPixel(last - 1), params.yAxis.convertToPixel(previous));
+        ctx.lineTo(x, y);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = color;
+        ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+    return false;
+  }
+
+  // Keep sampled indicator legends compact on a phone. An empty field while scrubbing an early
+  // bar means that the calculation had not warmed up yet, not a measured zero.
+  function indexLegend(params) {
+    var ind = params.indicator, values = ind.result || [], i = params.crosshair.dataIndex;
+    var row = values[num(i) ? i : values.length - 1] || {};
+    var main = ind.paneId === CANDLE_PANE;
+    var name = ind.name, period = ind.calcParams, width = params.bounding.width;
+    var compact = width < 310 || ind.figures.length >= 4;
+    var legends = [], line = 0;
+    var title = ['BOLL', 'KDJ', 'DMI'].indexOf(name) >= 0 ? name : '';
+    if (main && params.bounding.height < 210) {
+      var overlays = chart.getIndicators({paneId: CANDLE_PANE});
+      if (overlays.length >= 3 && !params.crosshair.paneId) {
+        return { name: ind.id === overlays[0].id ? overlays.map(function (o) { return o.name; }).join(' · ') : '',
+          calcParamsText: '', legends: [], features: [] };
+      }
+    }
+    ind.figures.forEach(function (fig, index) {
+      var key = fig.key, v = row[key];
+      var color = fig.type === 'line' ? theme.lines[line++ % theme.lines.length] : theme.text;
+      var label = name === 'RSI' ? 'RSI' + period[index] : key.toUpperCase();
+      if (name === 'MA' || name === 'EMA') label = name + period[index];
+      if (name === 'DMI') label = {pdi:'+DI', mdi:'-DI', adx:'ADX', adxr:'ADXR'}[key] || label;
+      var digits = main ? ind.precision : (name === 'MACD' && Math.abs(v) < 1 ? 4 : 2);
+      var text = num(v) ? formatPrice(v, digits) : '—';
+      legends.push({ title: {text: label + ' ', color: color}, value: {text: text, color: color} });
+    });
+    // At very small pane heights, keep the trace visible. Tap/hold for a numeric readout.
+    if (!main && !params.crosshair.paneId && params.bounding.height < 30) {
+      title = name;
+      legends = [];
+    } else if (compact && name === 'DMI') {
+      title = '';
+    }
+    return { name: title, calcParamsText: '', legends: legends, features: [] };
   }
 
   // spec item: { name:'MA', calcParams:[5,10,30], pane:'main'|'sub', height?:number }
@@ -467,6 +627,8 @@
     var wanted = Object.create(null), i, s, id;
     for (i = 0; i < spec.length; i++) {
       s = spec[i];
+      if (indexPoints && (s.name === 'VOL' || s.name === 'OBV')) { continue; }
+      if (dailyIndex && ['MA', 'EMA', 'BOLL', 'MACD', 'RSI'].indexOf(s.name) < 0) { continue; }
       wanted['tg_' + s.name] = s;
     }
     // remove what is no longer wanted
@@ -485,15 +647,87 @@
         chart.createIndicator({
           id: id, name: s.name, paneId: paneId,
           calcParams: s.calcParams || undefined,
-          createTooltipDataSource: (s.pane === 'main') ? undefined : greyLegend
-        }, false);
+          draw: indexPoints ? drawShortSeries : null,
+          createTooltipDataSource: indexPoints ? indexLegend : ((s.pane === 'main') ? undefined : greyLegend)
+        }, s.pane === 'main');  // stack on the price pane; replacing it loses earlier selections
+        if (s.name === 'SAR') {
+          // A monthly bar can be 40 px wide. Keep SAR dots from covering its whole body.
+          var sar = chart.getIndicators({id:id})[0];
+          if (sar) chart.overrideIndicator({id:id, figures:sar.figures.map(function (fig) {
+            return Object.assign({}, fig, {attrs:function (p) {
+              return {r:Math.max(1, Math.min(3, p.barSpace.halfGapBar))};
+            }});
+          })});
+        } else if (s.name === 'EMA' || s.name === 'BOLL') {
+          // Different line patterns distinguish overlapping averages and bands in either theme.
+          var indicator = chart.getIndicators({id:id})[0];
+          if (indicator) chart.overrideIndicator({id:id, figures:indicator.figures.map(function (fig) {
+            return Object.assign({}, fig, { styles: function (p) {
+              return {style:'dashed', dashedValue:p.indicator.name === 'EMA' ? [4, 2] : [1, 2]};
+            } });
+          })});
+        }
         if (s.pane !== 'main') {
           chart.setPaneOptions({ id: paneId, height: s.height || 90, minHeight: 40, dragEnabled: true });
         }
-      } else if (s.calcParams) {
+      } else if (s.calcParams && existing[0].calcParams.join(',') !== s.calcParams.join(',')) {
         chart.overrideIndicator({ id: id, calcParams: s.calcParams });
       }
     }
+  }
+
+  // Open interest is an independent sampled series, never candle volume. Match samples
+  // to the visible bars, leaving unsupported history and outages blank.
+  var oiId = 'futures_oi', oiPane = 'futures_interest';
+  // Two-decimal volume notation can label several OI ticks identically (e.g. 2.20K).
+  // Keep small quantities unscaled and retain the precision of the engine's tick interval.
+  function formatInterest(value, digits) {
+    var unit = Math.abs(value) < 10000 ? null : COMPACT_UNITS.find(function (u) {
+      return Math.abs(value) >= u[0];
+    });
+    var scaled = unit ? value / unit[0] : value;
+    var places = digits === undefined ? 0 : digits;
+    if (digits === undefined) {
+      while (places < 9 && Math.abs(+scaled.toFixed(places) - scaled) > 1e-10) places++;
+    }
+    return formatPrice(scaled, places) + (unit ? unit[1] : '');
+  }
+  K.registerYAxis({ name: 'tg_interest', createTicks: function (params) {
+    return params.defaultTicks.map(function (t) {
+      return { value: t.value, coord: t.coord, text: formatInterest(+t.value) };
+    });
+  } });
+  K.registerIndicator({ name: 'TG_OI', shortName: 'OI', precision: 3, shouldFormatBigNumber: true,
+    figures: [{ key: 'oi', title: 'OI: ', type: 'line' }], calc: function () { return []; } });
+  function setInterest(samples, interval) {
+    if (!chart) return;
+    var exists = chart.getIndicators({id:oiId}).length > 0;
+    if (!samples.length) {
+      if (exists) { chart.removeIndicator({ id: oiId }); fitLayout(); }
+      return;
+    }
+    function calculate(bars) {
+      var index = -1;
+      return bars.map(function (bar,i) {
+        var end = bar.timestamp + interval;
+        if (interval === 30 * 86400000) {
+          var start = new Date(bar.timestamp);
+          end = Date.UTC(start.getUTCFullYear(), start.getUTCMonth()+1, 1);
+        }
+        if (i+1 < bars.length) end = Math.min(bars[i+1].timestamp, end);
+        while (index+1 < samples.length && samples[index+1][0] < end) index++;
+        if (index < 0 || samples[index][0] < bar.timestamp - Math.max(0, 300000-interval)) return {};
+        return { oi: samples[index][1] };
+      });
+    }
+    if (exists) chart.overrideIndicator({ id: oiId, calc: calculate });
+    else {
+      chart.createIndicator({ id: oiId, name: 'TG_OI', paneId: oiPane, calc: calculate,
+        createTooltipDataSource: greyLegend }, false);
+      chart.overrideYAxis({ paneId: oiPane, name: 'tg_interest' });
+      fitLayout();
+    }
+    setTimeout(stateSoon, 50);
   }
 
   /* ------------------------------------------------------------- drawings */
@@ -511,7 +745,9 @@
        consumed -> scroll, or the crosshair drag after a long press.
      - touchend: Event.touchEndEvent (2755) -> 'mouseUpEvent' (2763) -> OverlayView (8595): a brush
        completes (8602-8604, onDrawEnd), a pressed overlay gets onPressedMoveEnd (8611).
-     - a tap (no move, no long press): _touchEndHandler -> tapEvent (1697) -> Event.tapEvent (2803)
+     - drawing-input.js captures step tools and enlarged point handles before the vendor recognizer.
+       It drives the same widget directly, preserving snapping without a 500 ms double-tap delay.
+     - a native tap (no move, no long press): _touchEndHandler -> tapEvent (1697) -> Event.tapEvent (2803)
        -> 'mouseClickEvent' (2808) -> OverlayView (8507). A step-mode overlay in progress takes
        the tap as its next point (stepDrawingModeEventMoveForDrawing 8519, nextStep 8521) and
        finishes on the last one (progressOverlayComplete 8523, onDrawEnd 8524); that same tap then
@@ -522,8 +758,7 @@
        1379) -> mouseDoubleClickEvent (8542) -> forceComplete (8549). That is how anyWaves ends on
        a phone, and why a drawing finished with too few points is discarded (finished()).
      - while an overlay is in progress OverlayView.dispatchEvent (8890) handles every event
-       itself, without hit-testing figures. Touch has no hover, so mouseMoveEvent (8480) never
-       previews the next point: the overlay shows the points tapped so far.
+       itself, without hit-testing figures. The precision cursor sends mouseMoveEvent for live previews.
      Figure hit tests are +-2 px (DEVIATION 5163; lines 5218, arcs 5435); polygons and circles
      are hit anywhere inside (6067, 5529). touchFriendly() below widens lines/arcs for fingers
      and lets an unselected drawing take taps but not drags, so panning over it still pans.
@@ -542,7 +777,7 @@
 
   var GROUP = 'tg';                         // groupId of every overlay the app creates
   var EMIT_DEBOUNCE = 150;
-  var HIT = 10;                             // touch slop around lines and arcs, CSS px (== dp)
+  var HIT = 15;                             // touch slop around lines and arcs, CSS px (== dp)
   var CANCEL_TAP_PX = 5;                    // KLineChart's ManhattanDistance.CancelTap (1381)
   // The 30 tools of the drawing toolbar, plus three built-ins the toolbar does not offer
   // (horizontalSegment, verticalRayLine, verticalSegment) so a saved one still restores.
@@ -559,9 +794,6 @@
   var TEXT_TOOLS = { simpleAnnotation: true, simpleTag: true };
   var MODES = { normal: true, weak_magnet: true, strong_magnet: true };
   var PRESS_EVENTS = ['onPressedMoveStart', 'onPressedMoving', 'onPressedMoveEnd'];
-  // The Compose `log` / `auto` pills cover the time axis this far in from the chart's right edge
-  // (8 dp margin + two pills + the 6 dp gap between them). Point dates stay left of them.
-  var PILLS_RESERVE = 100;
   var DATE_LABEL_PADDING = 8;               // overlay.text paddingLeft + paddingRight (buildStyles)
   // Templates whose level labels hug the plot's left edge, where the legend is.
   var EDGE_LABEL_TOOLS = { fibonacciLine: true };
@@ -630,6 +862,21 @@
     return { left: b.left || 0, top: b.top || 0, width: b.width, height: b.height };
   }
 
+  // Follow screen rotation until a user explicitly zooms or pans. Short series stay centred
+  // when the renderer has reached its maximum candle width.
+  function fitIndex(width) {
+    if (!indexPoints || !width) return;
+    if (indexFit && (Math.abs(chart.getBarSpace().bar - indexFit.space) > 0.01 ||
+        Math.abs(chart.getOffsetRightDistance() - indexFit.offset) > 1)) return;
+    var count = Math.min(dailyIndex ? 60 : 40, indexPoints.length);
+    var space = Math.min(40, Math.max(3, (width - 36) / count));
+    var offset = Math.min(160, Math.max(30, (width - count * space) / 2));
+    if (indexFit && indexFit.space === space && indexFit.offset === offset) return;
+    indexFit = {space:space, offset:offset};
+    chart.setBarSpace(space);
+    chart.setOffsetRightDistance(offset);
+  }
+
   // Bottom of the legend KLineChart paints at the top of the candle pane, in pane px: tooltip
   // offsetTop + the title row + the O/H/L/C row, then a row (or more, once it wraps) per indicator
   // drawn on the candle pane (CandleTooltipView 7385-7440). KLineChart does not report it, so it
@@ -637,11 +884,79 @@
   function legendBottom(width) {
     var h = 6 + (6 + 11 + 2) + (2 + 10 + 2);
     if (chart === null) { return h; }
-    (chart.getIndicators({ paneId: CANDLE_PANE }) || []).forEach(function (ind) {
+    var overlays = chart.getIndicators({ paneId: CANDLE_PANE }) || [];
+    if (indexPoints && overlays.length >= 3 && (plotArea() || {}).height < 210) return h + 17;
+    overlays.forEach(function (ind) {
+      if (indexPoints) {
+        var estimate = (ind.figures || []).length * (ind.name === 'EMA' ? 88 : 78);
+        h += 17 * Math.max(1, Math.ceil(estimate / Math.max(1, width - 16)));
+        return;
+      }
       var rowWidth = 70 + 80 * ((ind.figures || []).length);
       h += (4 + 11 + 2) * Math.max(1, Math.ceil(rowWidth / Math.max(1, width - 16)));
     });
     return h;
+  }
+
+  // The vendor adds the gaps to the price range before projecting it. Convert a measured
+  // legend height to that enlarged range, including the extreme price mark's own text.
+  // Only refit subpanes when their set or available height changes, preserving manual drags.
+  var panelSignature = '', fitFrame = 0;
+  // The engine measures new panes in a microtask. Even one frame at zero height
+  // leaves the candle layout stuck, so reserve space before that measurement.
+  function fitPanes(height) {
+    if (!chart || height <= 0) return;
+    var panels = chart.getIndicators().filter(function (i) { return i.paneId !== CANDLE_PANE; });
+    var signature = (indexPoints ? 'i' : 'm') + height + ':' + panels.map(function (i) { return i.paneId; }).join(',');
+    if (signature === panelSignature) return;
+    panelSignature = signature;
+    var usable = Math.max(1, height - 20 - panels.length);
+    var target = Math.max(1, Math.floor(usable * 0.44 / Math.max(1, panels.length)));
+    panels.forEach(function (ind) {
+      var paneHeight = Math.min(ind.id === oiId ? 85 : 90, target);
+      chart.setPaneOptions({
+        id: ind.paneId, height: paneHeight,
+        minHeight: Math.min(40, target), dragEnabled: true
+      });
+      if (indexPoints) {
+        var top = Math.min(19, Math.floor(paneHeight * 0.47));
+        var usableHeight = Math.max(1, paneHeight - top - 3);
+        chart.overrideYAxis({paneId: ind.paneId, gap: {
+          top: Math.ceil(paneHeight * top / usableHeight), bottom: Math.ceil(paneHeight * 3 / usableHeight)
+        }});
+      }
+    });
+  }
+  function fitLayout() {
+    if (!chart) return;
+    fitPanes(chart.getSize().height);
+    if (fitFrame) return;
+    fitFrame = requestAnimationFrame(function () {
+      fitFrame = 0;
+      if (!chart) return;
+      fitPanes(chart.getSize().height);
+      requestAnimationFrame(function () {
+        var area = plotArea();
+        if (!area) return;
+        fitIndex(area.width);
+        var h = area.height, labelSpace = legendBottom(area.width) + 15;
+        var top = Math.min(h * 0.45, labelSpace);
+        // Keep the OHLC legend readable even when subpanes or larger system text reduce
+        // the chart height. The high is still available in the legend and on the axis.
+        var showHigh = top >= labelSpace;
+        if (chart.getStyles().candle.priceMark.high.show !== showHigh) {
+          chart.setStyles({ candle: { priceMark: { high: { show: showHigh } } } });
+        }
+        var bottom = Math.min(20, h * 0.11), free = Math.max(1, h - top - bottom);
+        var pad = { top: Math.ceil(h * top / free), bottom: Math.ceil(h * bottom / free) };
+        var axis = chart.getYAxes({paneId: CANDLE_PANE})[0];
+        if (axis && (axis.gap.top !== pad.top || axis.gap.bottom !== pad.bottom)) {
+          chart.overrideYAxis({ paneId: CANDLE_PANE, gap: pad });
+        }
+        input.layoutChanged();
+        stateSoon();
+      });
+    });
   }
 
   function shallowCopy(o) {
@@ -674,12 +989,12 @@
   }
 
   var measureCtx;
-  function labelWidth(text) {
+  function labelWidth(text, size) {
     if (measureCtx === undefined) {
       try { measureCtx = document.createElement('canvas').getContext('2d'); } catch (e) { measureCtx = null; }
     }
     if (!measureCtx) { return text.length * 6.5; }
-    measureCtx.font = 'normal 11px ' + FAM;
+    measureCtx.font = 'normal ' + (size || 11) + 'px ' + FAM;
     return measureCtx.measureText(text).width;
   }
 
@@ -699,15 +1014,12 @@
 
   /* The time-axis marks of a selected drawing: KLineChart's default (OverlayXAxisView 11138-11165:
      a band between the outer points and each point's date centred under it), except that a date
-     is kept whole inside the plot and left of the `log` / `auto` pills instead of running under
-     them or off the edge. The template's own createXAxisFigures, if any, still runs. */
+     is kept whole inside the plot. The template's own createXAxisFigures, if any, still runs. */
   function pointDates(original) {
     return function (params) {
       var overlay = params.overlay, cs = params.coordinates || [], out = [];
       if (chart !== null && overlay.id === dr.clickedId && cs.length > 0) {
-        var bounding = params.bounding, size = chart.getSize();
-        var limit = bounding.width;
-        if (size && size.width > 0) { limit = Math.min(limit, size.width - PILLS_RESERVE - (bounding.left || 0)); }
+        var bounding = params.bounding, limit = bounding.width;
         var left = Infinity, right = -Infinity, labels = [];
         cs.forEach(function (c, i) {
           left = Math.min(left, c.x);
@@ -722,7 +1034,15 @@
         if (cs.length > 1) {
           out.push({ type: 'rect', attrs: { x: left, y: 0, width: right - left, height: bounding.height }, ignoreEvent: true });
         }
-        out = out.concat(labels);
+        // Nearby points can force dates on top of each other.
+        // Give the newest point priority and keep only labels with a clear interval.
+        var kept = [];
+        labels.reverse().forEach(function (l) {
+          if (kept.every(function (k) {
+            return Math.abs(l.attrs.x - k.attrs.x) > (labelWidth(l.attrs.text) + labelWidth(k.attrs.text)) / 2 + DATE_LABEL_PADDING;
+          })) kept.push(l);
+        });
+        if (!input.precise()) out = out.concat(kept);
       }
       if (typeof original === 'function') { out = out.concat([].concat(original.call(this, params) || [])); }
       return out;
@@ -797,7 +1117,7 @@
         if (f.type === 'text' && EDGE_LABEL_TOOLS[name]) { f = clearOfLegend(f, params.bounding); }
         if (f.type === 'polygon' && name === 'simpleAnnotation') {
           // Keep the solid arrowhead in the current theme, including restored and active drawings.
-          f.styles = Object.assign({}, f.styles, { color: theme.draw });
+          f.styles = Object.assign({}, f.styles, { color: drawingColor(params.overlay.tgStyle) });
         }
         if (hittable && !selected) {
           var copy = {}, k;
@@ -853,13 +1173,82 @@
       if (o.isDrawing() || o.id === dr.needsTextId || !finished(o)) { return; }
       out.push({
         name: o.name,
-        points: o.points.map(function (p) { return { timestamp: p.timestamp, value: p.value }; }),
+        points: input.savedPoints(o).map(function (p) { return { timestamp: p.timestamp, value: p.value }; }),
         lock: !!o.lock,
         mode: MODES[o.mode] ? o.mode : 'normal',
-        text: TEXT_TOOLS[o.name] && hasText(o) ? o.extendData : null
+        text: TEXT_TOOLS[o.name] && hasText(o) ? o.extendData : null,
+        style: o.tgStyle || null
       });
     });
     return out;
+  }
+
+  var input = global.tgDrawingInput({
+    chart: function () { return chart; }, plot: plotArea, legend: legendBottom, state: stateSoon,
+    deselect: deselect, changed: changed, hasDrawings: function () { return dr.visible && ours().length > 0; },
+    progress: progress, selected: function () { return dr.clickedId ? finishedById(dr.clickedId) : null; }
+  });
+
+  // Persist semantic palette slots. The same saved drawing remains readable in both themes.
+  function cleanStyle(s) {
+    if (!s || !Number.isInteger(s.color) || s.color < 0 || s.color > 5 ||
+        !Number.isInteger(s.width) || s.width < 1 || s.width > 4) return null;
+    return { color: s.color, width: s.width, dashed: s.dashed === true };
+  }
+  function drawingColor(s) {
+    return s ? [theme.draw, theme.up, theme.down, theme === DARK_THEME ? theme.lines[1] : '#795300',
+      theme === DARK_THEME ? '#A58CF0' : theme.lines[3], theme.axisText][s.color] : theme.draw;
+  }
+  function styleOptions(s) {
+    var c = drawingColor(s), type = s.dashed ? 'dashed' : 'solid';
+    var stroke = { color: c, size: s.width, style: type };
+    var fill = { color: c + '26', borderColor: c, borderSize: s.width, borderStyle: type };
+    return {
+      line: stroke, arc: stroke, rect: fill, polygon: fill, circle: fill,
+      point: { color: c, activeColor: c }, text: { borderColor: c, borderSize: s.width, style: 'stroke_fill' }
+    };
+  }
+  function applyStyle(o, s) {
+    chart.overrideOverlay({ id: o.id, tgStyle: s, styles: styleOptions(s) });
+  }
+  function displayedStyle(o) {
+    if (!o) return null;
+    // Text and tag templates start with a dashed stem. Reflect it without overriding
+    // the template or writing a style to older drawings before the user makes a choice.
+    if (o.tgStyle) return o.tgStyle;
+    return o.styles && o.styles.line && o.styles.line.style === 'dashed'
+      ? { color: 0, width: 1, dashed: true } : null;
+  }
+
+  // History is session-local and belongs to exactly one chart target. Capture completed edits
+  // synchronously, independently of the debounced Room save. Bound even large brush sessions.
+  var undo = [], redo = [], baseline = null;
+  function remember(stack, value) {
+    stack.push(value);
+    var size = 0;
+    for (var i = stack.length - 1; i >= 0; --i) {
+      size += stack[i].length;
+      if (stack.length - i > 40 || size > 2000000) { stack.splice(0, i + 1); break; }
+    }
+  }
+  function resetHistory() {
+    undo = []; redo = []; baseline = JSON.stringify(serialise());
+  }
+  function checkpoint() {
+    if (baseline === null || dr.restore !== 'applied') return;
+    var now = JSON.stringify(serialise());
+    if (now === baseline) return;
+    remember(undo, baseline); redo = []; baseline = now;
+    stateSoon();
+  }
+  function travel(from, to) {
+    if (!from.length || dr.needsTextId || progress() || input.editingPoint() >= 0 || dr.restore !== 'applied') return;
+    input.clear(); deselect();
+    remember(to, baseline);
+    removeQuietly({ groupId: GROUP });
+    JSON.parse(from.pop()).forEach(function (spec) { createDrawing(spec.name, spec); });
+    baseline = JSON.stringify(serialise());
+    changed(); stateSoon();
   }
 
   function payloadNow() {
@@ -882,6 +1271,7 @@
     if (dr.sym === null) { return; }
     if (dr.restore !== 'applied') { dr.dirty = true; return; }
     if (dr.emitTimer !== null) { clearTimeout(dr.emitTimer); }
+    checkpoint();
     dr.emitTimer = setTimeout(flushEmit, EMIT_DEBOUNCE);
   }
 
@@ -898,9 +1288,20 @@
     return {
       drawing: pr !== null,
       tool: pr !== null ? pr.name : null,
+      draftId: pr ? pr.id : null,
+      draftStyle: displayedStyle(pr),
       selectedId: sel !== null ? sel.id : null,
       selectedName: sel !== null ? sel.name : null,
       selectedLocked: sel !== null ? !!sel.lock : false,
+      selectedStyle: displayedStyle(sel),
+      pointCount: input.pointCount(sel),
+      editingPoint: input.editingPoint(),
+      canUndo: undo.length > 0 && !pr && !text && input.editingPoint() < 0,
+      canRedo: redo.length > 0 && !pr && !text && input.editingPoint() < 0,
+      precise: input.precise(),
+      step: pr ? pr.currentStep : 0,
+      steps: pr && !pr.isContinuousDrawingMode() && pr.totalStep < 1000 ? pr.totalStep - 1 : 0,
+      raised: input.raised(),
       count: count,
       needsTextId: text,
       needsTextTool: textTool,
@@ -958,7 +1359,19 @@
   function onSelected(e) { dr.clickedId = e.overlay.id; stateSoon(); }
 
   function onDeselected(e) {
-    if (dr.clickedId === e.overlay.id) { dr.clickedId = null; }
+    if (dr.clickedId === e.overlay.id) {
+      dr.clickedId = null;
+      // A touch on empty space clears click selection, but the renderer also keeps
+      // independent hover handles and would otherwise replace them with a crosshair.
+      var owner = chart;
+      Promise.resolve().then(function () {
+        if (chart !== owner || !chart || dr.clickedId || progress()) return;
+        input.cancelEdit();
+        deselect();
+        chart.getChartStore().setCrosshair(undefined);
+        chart.updatePane(1);
+      });
+    }
     stateSoon();
   }
 
@@ -967,29 +1380,52 @@
     if (!finished(o)) {
       // Too few points (a double tap), a point on an axis, or drawn in an indicator pane:
       // drop it and keep the same tool armed.
-      var id = o.id, name = o.name;
+      var id = o.id, name = o.name, style = o.tgStyle, precise = input.precise(), gen = generation;
       later(function () {
+        if (gen !== generation) return;
         removeQuietly({ id: id });
-        if (progress() === null) { createDrawing(name, null); }
+        // A stray brush tap is still the same drawing attempt. Keep the chosen stroke
+        // without applying it to a different tool or creating an undo entry.
+        if (dr.visible && progress() === null) {
+          createDrawing(name, null, style);
+          input.start(precise);
+        }
         stateSoon();
       });
       return;
     }
     if (TEXT_TOOLS[o.name] && !hasText(o)) { dr.needsTextId = o.id; } else { changed(); }
+    // A mouse click or freehand stroke can finish inside the renderer without input.place().
+    // It may still select the overlay synchronously after this callback.
+    var owner = chart;
+    Promise.resolve().then(function () {
+      if (chart !== owner || !chart || progress() || (dr.clickedId && dr.clickedId !== o.id)) return;
+      deselect();
+      chart.getChartStore().setCrosshair(undefined);
+      chart.updatePane(1);
+      stateSoon();
+    });
     stateSoon();
   }
 
-  function onPressedMoveEnd() { changed(); }
+  function onPressedMoveEnd() {
+    // The renderer schedules inertia at the end of the same event, even for
+    // some overlay drags. A point or line edit must not pan the time axis.
+    if (chart && chart._chartEvent) chart._chartEvent._startScrollCoordinate = null;
+    input.stopFling();
+    changed();
+  }
 
   function onRemoved(e) {
     if (e.overlay.id === dr.needsTextId) { dr.needsTextId = null; }
     if (e.overlay.id === dr.clickedId) { dr.clickedId = null; }
-    if (dr.quiet === 0) { changed(); }
+    // The engine invokes onRemoved before removing the item from its store.
+    if (dr.quiet === 0) { Promise.resolve().then(changed); }
     stateSoon();
   }
 
   // spec: null for a new interactive drawing, else a sanitised saved drawing.
-  function createDrawing(name, spec) {
+  function createDrawing(name, spec, draftStyle) {
     var p = probe(name);
     if (chart === null || p === null) { return null; }
     var create = {
@@ -1017,6 +1453,8 @@
       create.extendData = spec !== null ? spec.text : null;
     }
     if (spec !== null) { create.points = spec.points; }
+    var style = spec ? spec.style : draftStyle;
+    if (style) { create.tgStyle = style; create.styles = styleOptions(style); }
     return chart.createOverlay(create);
   }
 
@@ -1036,6 +1474,7 @@
         name: d.name,
         points: points,
         lock: d.lock === true,
+        style: cleanStyle(d.style),
         mode: MODES[d.mode] ? d.mode : 'normal',
         text: TEXT_TOOLS[d.name] && typeof d.text === 'string' && d.text.length > 0 ? d.text : null
       });
@@ -1047,6 +1486,7 @@
     var list = dr.cleared ? [] : (dr.pendingList || []);
     dr.pendingList = null;
     dr.cleared = false;
+    input.cancelEdit();
     deselect();
     // A repeated setDrawings for the same market replaces the restored set. The first one keeps
     // what the user drew while Room was still loading (dr.dirty) and adds the saved set to it.
@@ -1056,6 +1496,7 @@
     dr.replace = false;
     list.forEach(function (d) { createDrawing(d.name, d); });
     dr.restore = 'applied';
+    resetHistory();
     dr.lastEmitted = JSON.stringify(payloadNow());
     if (dr.dirty) { dr.dirty = false; dr.lastEmitted = null; changed(); }   // what Room has differs
     stateSoon();
@@ -1069,9 +1510,11 @@
 
   // Runs at the top of setMarket, while dr.sym is still the market being left.
   function drawingsBeforeSwap(sym) {
+    input.clear();
     flushEmit();                                   // the last edit belongs to the old market
     deselect();
     if (chart !== null) { removeQuietly({ groupId: GROUP }); }
+    resetHistory();
     dr.sym = { exchange: sym.exchange, ticker: sym.ticker };
     dr.restore = 'awaiting';
     dr.pendingList = null;
@@ -1099,16 +1542,18 @@
     },
 
     /** name = an overlay template name from TOOLS */
-    startDrawing: function (name) {
+    startDrawing: function (name, precise) {
       if (chart === null || !isTool(name)) { note('warn', 'startDrawing: unknown tool ' + name); return; }
       drawingApi.cancelDrawing();
       deselect();
       if (!dr.visible) { drawingApi.setDrawingsVisible(true); }   // never draw into hidden drawings
       createDrawing(name, null);
+      input.start(precise);
       stateSoon();
     },
 
     cancelDrawing: function () {
+      input.clear();
       var p = progress();
       if (p !== null) { removeQuietly({ id: p.id }); }
       stateSoon();
@@ -1122,6 +1567,7 @@
       // Not a drawing change: no drawingsChanged. Kotlin restores every drawing with the current
       // magnet anyway, and the next real change saves the new mode with it.
       if (chart !== null) { chart.overrideOverlay({ groupId: GROUP, mode: m }); }
+      input.preview();
     },
 
     setDrawingsVisible: function (visible) {
@@ -1136,6 +1582,7 @@
     removeSelectedDrawing: function () {
       var o = finishedById(dr.clickedId);
       if (o === null) { return; }
+      input.cancelEdit();
       deselect();
       chart.removeOverlay({ id: o.id });              // onRemoved -> drawingsChanged
       stateSoon();
@@ -1144,15 +1591,17 @@
     toggleSelectedLock: function () {
       var o = finishedById(dr.clickedId);
       if (o === null) { return; }
+      input.cancelEdit();
       chart.overrideOverlay({ id: o.id, lock: !o.lock });
       changed();
       stateSoon();
     },
 
-    deselectDrawing: function () { deselect(); stateSoon(); },
+    deselectDrawing: function () { input.cancelEdit(); deselect(); stateSoon(); },
 
     clearDrawings: function () {
       if (chart === null) { return; }
+      input.clear();
       deselect();
       removeQuietly({ groupId: GROUP });
       dr.needsTextId = null;
@@ -1175,7 +1624,7 @@
     removeDrawing: function (id) {
       var o = finishedById(id);
       if (o === null) { return; }
-      if (dr.clickedId === id) { deselect(); }
+      if (dr.clickedId === id) { input.cancelEdit(); deselect(); }
       chart.removeOverlay({ id: id });                // onRemoved -> drawingsChanged
       stateSoon();
     }
@@ -1305,6 +1754,53 @@
 
   /* --------------------------------------------------------------- boot */
 
+  // Keep the text centred on its actual time. A clipped leading day digit can
+  // make the axis appear to show the wrong date on a narrow phone.
+  K.registerXAxis({ name: 'tg_time', createTicks: function (params) {
+    var width = params.bounding.width;
+    if (indexPoints && chart && chart.getDataList().length) {
+      // Use only visible calendar dates with an actual observation. The engine's generic spacing
+      // assumes a 19-character datetime and may put the only tick in empty future space.
+      var store = chart.getChartStore(), right = width, ticks = [];
+      var monthly = chart.getPeriod().type === 'month';
+      var longSeries = new Date(indexPoints[0].timestamp).getUTCFullYear() !==
+        new Date(indexPoints[indexPoints.length - 1].timestamp).getUTCFullYear();
+      var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      for (var i = Math.min(indexPoints.length, params.range.to) - 1; i >= Math.max(0, params.range.from); i--) {
+        var x = store.dataIndexToCoordinate(i);
+        if (x + 14 > right) continue;
+        var timestamp = indexPoints[i].timestamp, date = new Date(timestamp), m = months[date.getUTCMonth()];
+        var label = (monthly ? '' : date.getUTCDate() + ' ') + m;
+        if (monthly || longSeries) label += ' ' + date.getUTCFullYear();
+        var margin = labelWidth(label, 10) / 2 + 3;
+        if (x - margin < 0 || x + margin > right) continue;
+        ticks.unshift({coord:x, value:timestamp, text:label});
+        right = x - margin - 14;
+      }
+      if (ticks.length) return ticks;
+    }
+    if (datedWindow && chart && chart.getDataList().length) {
+      var rows = chart.getDataList(), store = chart.getChartStore(), right = width, ticks = [];
+      // A detached window has a hard end. Ticks in the usual right-hand margin would label
+      // future hours even though that day has deliberately been excluded.
+      for (var j = Math.min(rows.length, params.range.to) - 1; j >= Math.max(0, params.range.from); j--) {
+        var coord = store.dataIndexToCoordinate(j);
+        if (coord + 25 > right) continue;
+        var at = rows[j].timestamp, iso = new Date(at).toISOString();
+        var value = iso.slice(5, 10) + ' ' + iso.slice(11, 16);
+        var half = labelWidth(value, 10) / 2 + 3;
+        if (coord < half || coord + half > right) continue;
+        ticks.unshift({coord:coord, value:at, text:value});
+        right = coord - half - 14;
+      }
+      if (ticks.length) return ticks;
+    }
+    return params.defaultTicks.filter(function (tick) {
+      var half = labelWidth(tick.text, 10) / 2 + 2;
+      return tick.coord >= half && tick.coord <= width - half;
+    });
+  } });
+
   function boot() {
     chart = K.init('chart', {
       locale: 'en-US',
@@ -1322,7 +1818,14 @@
         }
       }
     });
+    chart.overrideXAxis({ name: 'tg_time' });
     chart.setDataLoader(dataLoader);
+    // The WebView can also resize before Compose delivers onSizeChanged.
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(function (entries) {
+        fitPanes(Math.floor(entries[0].contentRect.height));
+      }).observe(document.getElementById('chart'));
+    }
     // The `log` / `auto` pills are a Compose overlay in the canvas' lower-right corner: 8 dp from
     // the edge, ~88 dp wide, i.e. ~40 dp into the plot area past the y-axis. klinecharts lays out
     // in CSS pixels and the page is `initial-scale=1`, so 1 CSS px == 1 dp here — 88 pushes the
@@ -1333,7 +1836,7 @@
     // The y-axis width and the pane heights move the plot the drawing strip is placed against;
     // stateNow() only reports them while the strip is up, and unchanged states are not re-sent.
     chart.subscribeAction('onVisibleRangeChange', stateSoon);
-    chart.subscribeAction('onPaneDrag', stateSoon);
+    chart.subscribeAction('onPaneDrag', fitLayout);
     note('info', 'chart ready v' + K.version());
     if (hasBridge()) { global.Native.postMessage(JSON.stringify({ action: 'ready', payload: {} })); }
   }
@@ -1351,22 +1854,52 @@
      * label = Timeframe.label ('1m' … '1M'). KLineChart's own `{period}` placeholder renders
      *         {span:1,type:'minute'} as a bare "1" (F4-4), so the title template gets our label.
      */
-    setMarket: function (sym, p, label, hostGeneration, targetGeneration) {
+    setMarket: function (sym, p, label, hostGeneration, targetGeneration, samples, windowPage) {
       if (chart === null) { return false; }
+      if ((sym.exchange === 'indices') !== Array.isArray(samples)) { return false; }
+      if (windowPage && (samples || !Array.isArray(windowPage.bars) || !windowPage.bars.length)) return false;
       drawingsBeforeSwap(sym);                            // before the swap: saves, then removes ours
+      setInterest([]);
       nativeHostGeneration = Number(hostGeneration) || 0;
       nativeTargetGeneration = Number(targetGeneration) || 0;
       generation++;
+      var wasUtc = !!(indexPoints || datedWindow);
+      datedWindow = windowPage || null; earlierEnd = null;
+      seek = 0; pageBusy = false; olderAvailable = false; pageFailed = false;
       lastAutomatic = null;
       var oldSymbol = chart.getSymbol(), oldPeriod = chart.getPeriod();
       clearSeriesOnSwap = !oldSymbol || !oldPeriod ||
         oldSymbol.exchange !== sym.exchange || oldSymbol.ticker !== sym.ticker ||
         oldSymbol.instId !== sym.instId || oldPeriod.span !== p.span || oldPeriod.type !== p.unit;
-      marketTitle = (sym.displayLabel || '{ticker}') + ' · ' + (label || '{period}');
-      chart.setStyles({ candle: { tooltip: { title: { template: marketTitle } } } });
+      var wasIndex = !!indexPoints;
+      indexPoints = samples || null;
+      indexFit = null;
+      dailyIndex = !!indexPoints && p.unit === 'day';
+      if (wasIndex || indexPoints) {
+        // Old panes must not run even briefly over a series with different inputs.
+        applyIndicators([]);
+        panelSignature = '';
+        if (!wasIndex) { tradingBarSpace = chart.getBarSpace().bar; }
+        candleType = dailyIndex ? 'area' : 'candle_solid';
+      }
+      var utc = !!(indexPoints || datedWindow);
+      if (wasUtc !== utc) chart.setTimezone(utc ? 'UTC' : '');
+      marketTitle = (sym.displayLabel || '{ticker}') + ' · ' + (label || '{period}') + (utc ? ' · UTC' : '');
+      chart.setStyles({ candle: { type: candleType, priceMark: {
+        last: { compareRule: dailyIndex ? 'previous_close' : 'current_open' }
+      }, tooltip: {
+        title: { template: marketTitle }, legend: { template: candleLegend() }
+      } } });
       loaderMuted = true;
       try {
         chart.setPeriod({ span: p.span, type: p.unit });  // clears only when the target differs
+        if (indexPoints) {
+          fitIndex((plotArea() || {}).width || Math.max(1, chart.getSize().width - 56));
+        } else if (wasIndex && tradingBarSpace !== null) {
+          chart.setOffsetRightDistance(88);
+          chart.setBarSpace(tradingBarSpace);
+          tradingBarSpace = null;
+        }
       } finally {
         loaderMuted = false;
         clearSeriesOnSwap = false;
@@ -1375,18 +1908,22 @@
         exchange: sym.exchange, ticker: sym.ticker, instId: sym.instId,
         pricePrecision: sym.pricePrecision, volumePrecision: sym.volumePrecision
       });
+      fitLayout();
       queueScaleReport();
       return true;
     },
 
+    setInterest: setInterest,
     setIndicators: function (spec) {
       applyIndicators(spec);
+      fitLayout();
       setTimeout(stateSoon, 50);                     // panes came or went: the plot moved
     },
 
     setScale: function (mode) {                       // 'log' | 'normal'
       if (chart === null) { return; }
       chart.overrideYAxis({ paneId: CANDLE_PANE, name: (mode === 'log') ? 'tg_price_log' : 'normal' });
+      fitLayout();
       if (mode === 'log') {
         chart.getYAxes({ paneId: CANDLE_PANE }).forEach(guardManualLogRange);
       }
@@ -1409,28 +1946,56 @@
         chart.overrideYAxis({ paneId: CANDLE_PANE, name: cur });
       }
       chart.resize();                                  // forceBuildYAxisTick: true
+      input.layoutChanged();
       queueScaleReport();
     },
 
     setCandleType: function (type) {                   // 'candle_solid'|'candle_stroke'|'ohlc'|'area'
-      candleType = type;
-      if (chart !== null) { chart.setStyles({ candle: { type: type } }); }
+      candleType = dailyIndex ? 'area' : type;
+      if (chart !== null) { chart.setStyles({ candle: { type: candleType } }); }
     },
 
     onBar: function (bar) {                            // pushed from Kotlin via evaluateJavascript
-      if (sub && sub.gen === generation) { sub.callback(bar); }
+      if (sub && sub.gen === generation) {
+        var before = chart.getDataList().length;
+        sub.callback(bar);
+        input.layoutChanged(false);  // A new high, low or timestamp can move the preview on screen.
+        if (before !== chart.getDataList().length) reportHistory();
+      }
     },
 
-    scrollToRealTime: function () { if (chart !== null) { chart.scrollToRealTime(200); } },
+    navigateHistory: navigateHistory,
+    scrollToRealTime: function () { if (chart !== null) { stopSeek(); chart.scrollToRealTime(200); } },
     resize:           function () {
-      if (chart !== null) { chart.resize(); setTimeout(stateSoon, 100); }   // resize waits a frame (14640)
+      if (chart !== null) { chart.resize(); fitLayout(); }   // resize waits a frame (14640)
     },
     dispose:          function () {
-      if (chart !== null) { flushEmit(); K.dispose(chart); chart = null; }
+      if (chart !== null) { input.clear(); flushEmit(); K.dispose(chart); chart = null; }
     },
 
     // Drawing tools: see "drawings" above for the arguments and the notices they cause.
     setDrawings:           drawingApi.setDrawings,
+    editPoint:             input.editPoint,
+    applyPointEdit:        input.applyEdit,
+    cancelPointEdit:       input.cancelEdit,
+    placePoint:            input.place,
+    previousPoint:         input.previous,
+    finishWaves:           input.finishWaves,
+    undoDrawing:           function () { travel(undo, redo); },
+    redoDrawing:           function () { travel(redo, undo); },
+    setDraftStyle:         function (id, style) {
+      var draft = progress(), s = cleanStyle(style);
+      if (!draft || draft.id !== id || !s) return;
+      // Override just the appearance. Recreating the overlay would lose the cursor,
+      // and passing points to override would finish it. Only onDrawEnd commits history.
+      applyStyle(draft, s);
+      stateSoon();
+    },
+    setDrawingStyle:       function (id, style) {
+      var o = finishedById(id), s = cleanStyle(style);
+      if (!o || !s || o.lock || dr.clickedId !== id) return;
+      applyStyle(o, s); changed(); stateSoon();
+    },
     startDrawing:          drawingApi.startDrawing,
     cancelDrawing:         drawingApi.cancelDrawing,
     setMagnet:             drawingApi.setMagnet,

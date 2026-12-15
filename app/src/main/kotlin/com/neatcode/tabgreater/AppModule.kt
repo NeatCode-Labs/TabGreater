@@ -2,8 +2,10 @@ package com.neatcode.tabgreater
 
 import android.util.Log
 import com.neatcode.tabgreater.core.data.APP_SCOPE
+import com.neatcode.tabgreater.core.data.popular.MarketIndexAdapter
 import com.neatcode.tabgreater.core.exchange.ExchangeAdapter
 import com.neatcode.tabgreater.core.exchange.binance.BinanceAdapter
+import com.neatcode.tabgreater.core.exchange.binance.BinanceFuturesData
 import com.neatcode.tabgreater.core.exchange.gate.GateAdapter
 import com.neatcode.tabgreater.core.exchange.hyperliquid.HyperliquidAdapter
 import com.neatcode.tabgreater.core.exchange.kraken.KrakenAdapter
@@ -12,6 +14,7 @@ import com.neatcode.tabgreater.core.exchange.mexc.MexcAdapter
 import com.neatcode.tabgreater.core.live.LiveDiagnostics
 import com.neatcode.tabgreater.core.live.LiveTickerLauncher
 import com.neatcode.tabgreater.core.model.ExchangeId
+import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.feature.chart.ChartBridge
 import com.neatcode.tabgreater.ui.chart.ChartViewModel
 import com.neatcode.tabgreater.ui.manager.WatchlistManagerViewModel
@@ -41,7 +44,10 @@ val appModule = module {
         GateAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("Gate"))
     } bind ExchangeAdapter::class
     single<ExchangeAdapter>(named(ExchangeId.KRAKEN.id)) {
-        KrakenAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("Kraken"))
+        KrakenAdapter(
+            client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("Kraken"),
+            archiveCache = androidApplication().cacheDir.resolve("ohlcvt"),
+        )
     } bind ExchangeAdapter::class
     single<ExchangeAdapter>(named(ExchangeId.KUCOIN.id)) {
         KuCoinAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("KuCoin"))
@@ -51,6 +57,9 @@ val appModule = module {
     } bind ExchangeAdapter::class
     single<ExchangeAdapter>(named(ExchangeId.HYPERLIQUID.id)) {
         HyperliquidAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("Hyperliquid"))
+    } bind ExchangeAdapter::class
+    single<ExchangeAdapter>(named(ExchangeId.INDICES.id)) {
+        MarketIndexAdapter(get())
     } bind ExchangeAdapter::class
 
     viewModel {
@@ -86,9 +95,13 @@ val appModule = module {
 
     // Likewise the chart's market key (also carried by the tabgreater://chart deep link).
     viewModel { parameters ->
+        val key = parameters.get<MarketKey>()
         ChartViewModel(
-            parameters.get(), get(), get(), get(), get(), get(), get(),
+            key, get(), get(), get(), get(),
+            chartSettings = if (key.exchange == ExchangeId.INDICES) get(named(ExchangeId.INDICES.id)) else get(),
+            appSettings = get(),
             drawingState = get<ChartBridge>().drawingState,
+            futures = get<ExchangeAdapter>(named(ExchangeId.BINANCE.id)) as? BinanceFuturesData,
         )
     }
 }

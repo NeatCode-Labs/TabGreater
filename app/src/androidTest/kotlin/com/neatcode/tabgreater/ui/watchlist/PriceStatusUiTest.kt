@@ -65,6 +65,24 @@ class PriceStatusUiTest {
         compose.runOnIdle { assertEquals(0, clicks) }
     }
 
+    @Test fun noRetryPromptWhileTheFirstPriceRequestIsInFlight() {
+        val status = mutableStateOf(PriceRefreshStatus.REFRESHING)
+        compose.setContent {
+            TabGreaterTheme {
+                PriceStatusSheet(
+                    status = status.value,
+                    issues = listOf(PriceRefreshIssue(MarketKey("binance:BTC/USDT"), PriceIssueKind.UNCONFIRMED)),
+                    refreshInProgress = status.value == PriceRefreshStatus.REFRESHING,
+                    onRetry = {}, onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Waiting for the first price update.").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.runOnIdle { status.value = PriceRefreshStatus.STALE }
+        compose.onNodeWithText("Retry").assertIsEnabled()
+    }
+
     @Test fun detailsScrollAtLargeFontAndRetryCannotBeDuplicatedWhileRunning() {
         val running = mutableStateOf(true)
         var retries = 0

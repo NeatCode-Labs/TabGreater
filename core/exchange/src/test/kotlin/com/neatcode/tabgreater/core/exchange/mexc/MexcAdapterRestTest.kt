@@ -250,11 +250,11 @@ class MexcAdapterRestTest {
         assertEquals("BTCUSDT", request.url.queryParameter("symbol"))
         // One hour is "60m" on MEXC: "1h" is rejected with {"msg":"Invalid interval."}.
         assertEquals("60m", request.url.queryParameter("interval"))
-        assertEquals("1000", request.url.queryParameter("limit"))
-        assertEquals("1787428800000", request.url.queryParameter("endTime"))
+        assertEquals("500", request.url.queryParameter("limit"))
+        assertEquals("1787428799999", request.url.queryParameter("endTime"))
         // A lone endTime is ignored by api.mexc.com, so the window is bounded on both sides.
         assertEquals(
-            (1787428800000L - 1000L * Timeframe.H1.millis).toString(),
+            (1787428800000L - 500L * Timeframe.H1.millis).toString(),
             request.url.queryParameter("startTime"),
         )
     }
@@ -277,7 +277,7 @@ class MexcAdapterRestTest {
 
         assertEquals(listOf(1787421600000L), candles.map { it.openTime })
         val request = server.takeRequest()
-        assertEquals("1787425200000", request.url.queryParameter("endTime"))
+        assertEquals("1787425199999", request.url.queryParameter("endTime"))
         assertEquals(
             (1787425200000L - 300L * Timeframe.H1.millis).toString(),
             request.url.queryParameter("startTime"),

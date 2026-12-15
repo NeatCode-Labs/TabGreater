@@ -4,7 +4,23 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.neatcode.tabgreater.feature.chart.DrawingAction
+import com.neatcode.tabgreater.feature.chart.DrawingStyle
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -48,10 +64,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -164,6 +183,11 @@ private val SheetListFallbackHeight = 420.dp
 @Composable
 internal fun DrawingSheet(
     drawingState: DrawingState,
+    favorites: Set<String>,
+    precise: Boolean,
+    onFavorite: (String) -> Unit,
+    onPrecision: (Boolean) -> Unit,
+    onAction: (DrawingAction) -> Unit,
     magnetMode: MagnetMode,
     drawingsVisible: Boolean,
     onPickTool: (String) -> Unit,
@@ -183,21 +207,48 @@ internal fun DrawingSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         immersive = immersive,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = listMaxHeight)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            DrawingGroup.entries.forEach { group ->
-                SheetCaption(stringResource(group.labelRes))
-                CellGrid(DrawingCatalogue.inGroup(group), columns) { tool: DrawingTool ->
+        ChartToolList(Modifier.heightIn(max = listMaxHeight)) {
+            if (drawingState.canUndo || drawingState.canRedo) {
+                val allowHistory = enabled && !drawingState.drawing && drawingState.editingPoint < 0 &&
+                    drawingState.needsTextId == null
+                Row(Modifier.fillMaxWidth()) {
+                    SheetCell(stringResource(R.string.chart_draw_undo), false, Role.Button,
+                        allowHistory && drawingState.canUndo, { onAction(DrawingAction.Undo) }, DrawingIcons.undo)
+                    SheetCell(stringResource(R.string.chart_draw_redo), false, Role.Button,
+                        allowHistory && drawingState.canRedo, { onAction(DrawingAction.Redo) }, DrawingIcons.redo)
+                }
+            }
+            TGSheetOption(
+                label = stringResource(R.string.chart_draw_precision),
+                checked = precise,
+                onClick = { onPrecision(!precise) },
+                enabled = enabled,
+            )
+            Text(
+                stringResource(if (precise) R.string.chart_draw_tip else R.string.chart_draw_direct_tip),
+                style = TGType.sheetItemSupport, color = TG.TextSecondary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            )
+            val groups = listOf(R.string.chart_draw_favorites to DrawingCatalogue.offered.filter { it.name in favorites }) +
+                DrawingGroup.entries.map { it.labelRes to DrawingCatalogue.inGroup(it) }
+            groups.forEach { (title, items) ->
+                if (items.isEmpty()) return@forEach
+                SheetCaption(stringResource(title))
+                CellGrid(items, columns) { tool: DrawingTool ->
+                    val favorite = tool.name in favorites
+                    val label = stringResource(drawingToolLabelRes(tool.name))
                     SheetCell(
-                        label = stringResource(drawingToolLabelRes(tool.name)),
+                        label = label,
                         selected = drawingState.drawing && drawingState.tool == tool.name,
                         role = Role.Button,
                         enabled = enabled,
                         onClick = { onPickTool(tool.name) },
+                        glyph = DrawingIcons[tool.name],
+                        favorite = favorite,
+                        holdLabel = stringResource(
+                            if (favorite) R.string.chart_draw_favorite_remove else R.string.chart_draw_favorite_add, label,
+                        ),
+                        onHold = { onFavorite(tool.name) },
                     )
                 }
             }
@@ -253,22 +304,35 @@ private fun RowScope.SheetCell(
     role: Role,
     enabled: Boolean,
     onClick: () -> Unit,
+    glyph: ImageVector? = null,
+    favorite: Boolean = false,
+    holdLabel: String? = null,
+    onHold: (() -> Unit)? = null,
 ) {
-    Box(
+    Row(
         modifier = Modifier
             .weight(1f)
-            .height(ToolCellHeight)
-            .selectable(selected = selected, enabled = enabled, role = role, onClick = onClick)
-            .padding(start = 16.dp, end = 8.dp),
-        contentAlignment = Alignment.CenterStart,
+            .heightIn(min = ToolCellHeight)
+            .then(if (onHold == null) Modifier.selectable(selected = selected, enabled = enabled, role = role, onClick = onClick)
+                else Modifier.combinedClickable(enabled = enabled, role = role, onClick = onClick,
+                    onLongClick = onHold, onLongClickLabel = holdLabel))
+            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        val tint = when { !enabled -> TG.TextTertiary; selected -> TG.Accent; else -> TG.TextPrimary }
+        if (glyph != null) {
+            Icon(glyph, contentDescription = null, tint = tint, modifier = Modifier.size(21.dp))
+            Spacer(Modifier.width(9.dp))
+        }
         Text(
             text = label,
-            style = TGType.sheetItem,
-            color = if (selected) TG.Accent else TGType.sheetItem.color,
-            maxLines = 1,
+            modifier = Modifier.weight(1f, fill = false),
+            style = if (onHold != null) TGType.body else TGType.sheetItem,
+            color = tint,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+        if (favorite) Icon(Icons.Outlined.Star, null, tint = TG.Accent, modifier = Modifier.padding(start = 4.dp).size(14.dp))
     }
 }
 
@@ -343,6 +407,7 @@ internal fun stripSlot(state: DrawingState, canvasHeightDp: Int, bottomReserveDp
     val preferred = minOf(state.plotBottom - STRIP_MARGIN_DP - STRIP_HEIGHT_DP, lowestTop)
     val clearOfLegend = state.legendBottom + STRIP_LEGEND_GAP_DP
     val top = when {
+        state.raised && preferred >= clearOfLegend -> clearOfLegend
         state.legendBottom <= 0 || preferred >= clearOfLegend -> preferred   // 0: not reported
         lowestTop >= clearOfLegend -> lowestTop
         else -> clearOfLegend
@@ -352,9 +417,10 @@ internal fun stripSlot(state: DrawingState, canvasHeightDp: Int, bottomReserveDp
 }
 
 /**
- * The floating strip in the bottom-left corner of the candle pane's plot ([stripSlot]). While a
- * tool is being placed it reads "<tool> · tap to place" with a cancel ✕; while a drawing is
- * selected it names the drawing and offers lock/unlock and delete. Nothing is drawn otherwise.
+ * The floating strip in the bottom-left corner of the candle pane's plot ([stripSlot]). During
+ * placement it shows the current step, live line controls and point actions. A completed
+ * selection offers anchor editing, appearance, locking, deletion and dismissal. Undo and redo
+ * live in the global drawing sheet because they are not scoped to the current selection.
  * A label that does not fit the plot's width is cut with an ellipsis; the buttons always show.
  *
  * @param canvasHeight height of the canvas box the strip is placed in (top-start aligned).
@@ -363,6 +429,8 @@ internal fun stripSlot(state: DrawingState, canvasHeightDp: Int, bottomReserveDp
 @Composable
 internal fun DrawingStrip(
     state: DrawingState,
+    onAction: (DrawingAction) -> Unit,
+    immersive: Boolean,
     onCancel: () -> Unit,
     onToggleLock: () -> Unit,
     onDelete: () -> Unit,
@@ -372,28 +440,91 @@ internal fun DrawingStrip(
     enabled: Boolean = true,
 ) {
     if (!state.busy) return
+    var editing by remember(state.selectedId) { mutableStateOf(false) }
+    if (editing && state.selectedId != null) {
+        DrawingStyleSheet(state.selectedStyle ?: DrawingStyle(), immersive, { editing = false }) { style ->
+            state.selectedId?.let { onAction(DrawingAction.Style(it, style)) }
+            editing = false
+        }
+    }
     val slot = stripSlot(state, canvasHeight.value.toInt(), bottomReserve.value.toInt())
     // The row is as tall as the buttons' touch targets and centred on the pills at slot.topDp.
     // The buttons follow each other with no gap: their pills are then 2 * STRIP_TOUCH_OVERHANG_DP
     // apart, so lock and delete are hard to hit by mistake.
+    // Reserve all five 48 dp targets on narrow phones, even with a wide price axis.
+    val rowWidth = slot.maxWidthDp?.coerceAtLeast(5 * STRIP_TOUCH_DP)
     val placed = modifier
         .offset(x = slot.startDp.dp, y = (slot.topDp - STRIP_TOUCH_OVERHANG_DP).dp)
         .height(STRIP_TOUCH_DP.dp)
-        .then(if (slot.maxWidthDp != null) Modifier.widthIn(max = slot.maxWidthDp.dp) else Modifier)
+        // The text and gaps between buttons must never forward a tap to the WebView.
+        .pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume() } }
+        .then(if (rowWidth != null) Modifier.widthIn(max = rowWidth.dp) else Modifier)
     when {
-        state.drawing -> Row(
-            placed,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            StripLabel(stringResource(R.string.chart_draw_placing, stringResource(drawingToolLabelRes(state.tool))))
-            StripIcon(Icons.Outlined.Close, stringResource(R.string.cd_chart_draw_cancel), onCancel, enabled = enabled)
-        }
+        state.drawing -> PlacementStrip(state, onAction, onCancel, enabled, placed)
 
-        else -> Row(
-            placed,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            StripLabel(stringResource(drawingToolLabelRes(state.selectedName)))
+        state.editingPoint >= 0 -> Row(placed, verticalAlignment = Alignment.CenterVertically) {
+            val current = state.editingPoint
+            val tight = (rowWidth ?: 360) < 292 || LocalDensity.current.fontScale > 1.15f
+            val showPrevious = state.pointCount > 1 && (!tight || current > 0)
+            val showNext = state.pointCount > 1 && (!tight || current + 1 < state.pointCount)
+            if (showPrevious) {
+                StripIcon(
+                    DrawingIcons.previous, stringResource(R.string.chart_draw_previous),
+                    { onAction(DrawingAction.EditPoint(current - 1)) }, enabled = enabled && current > 0,
+                )
+            }
+            val progress = stringResource(R.string.chart_draw_edit_progress, current + 1, state.pointCount)
+            val hint = stringResource(R.string.chart_draw_drag)
+            val controls = 2 + (if (showNext) 1 else 0) + (if (showPrevious) 1 else 0)
+            val compact = ((rowWidth ?: 360) - controls * STRIP_TOUCH_DP) / LocalDensity.current.fontScale < 96f
+            Column(
+                Modifier.weight(1f, fill = false).clip(RoundedCornerShape(10.dp)).background(TG.ChipFill)
+                    .padding(horizontal = 6.dp)
+                    .semantics(mergeDescendants = true) { contentDescription = "$hint, $progress" },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (!compact || state.pointCount == 1) {
+                    Text(hint, style = TGType.toolbarChip, color = TG.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (state.pointCount > 1) {
+                    Text(progress, style = TGType.toolbarChip, color = TG.Accent, maxLines = 1)
+                }
+            }
+            if (showNext) {
+                StripIcon(
+                    DrawingIcons.next, stringResource(R.string.chart_draw_next_point),
+                    { onAction(DrawingAction.EditPoint(current + 1)) }, enabled = enabled && current + 1 < state.pointCount,
+                )
+            }
+            StripIcon(Icons.Outlined.Check, stringResource(R.string.chart_draw_apply_point),
+                { onAction(DrawingAction.ApplyPointEdit) }, active = true, enabled = enabled)
+            StripIcon(Icons.Outlined.Close, stringResource(R.string.chart_draw_cancel_point),
+                { onAction(DrawingAction.CancelPointEdit) }, enabled = enabled)
+        }
+        else -> Row(placed, verticalAlignment = Alignment.CenterVertically) {
+            if (state.pointCount > 0 && !state.selectedLocked) {
+                val label = stringResource(if (state.pointCount == 1) R.string.chart_draw_point else R.string.chart_draw_points)
+                val edit = { onAction(DrawingAction.EditPoint()) }
+                if ((slot.maxWidthDp ?: 360) >= 283 && LocalDensity.current.fontScale <= 1.1f) {
+                    Box(
+                        Modifier.weight(1f, fill = false).height(STRIP_TOUCH_DP.dp)
+                            .clickable(enabled = enabled, role = Role.Button, onClick = edit),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.height(StripPillHeight).clip(StripShape).background(TG.ChipFill)
+                                .border(1.dp, TG.Accent, StripShape).padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(label, style = TGType.toolbarChip, color = TG.Accent, maxLines = 1)
+                        }
+                    }
+                } else {
+                    StripIcon(DrawingIcons.point, label, edit, active = true, enabled = enabled)
+                }
+            }
+            StripIcon(TGIcons.Draw, stringResource(R.string.chart_draw_style), { editing = true },
+                enabled = enabled && !state.selectedLocked)
             StripIcon(
                 imageVector = if (state.selectedLocked) TGIcons.Lock else TGIcons.LockOpen,
                 contentDescription = stringResource(
@@ -404,21 +535,88 @@ internal fun DrawingStrip(
                 enabled = enabled,
             )
             StripIcon(Icons.Outlined.Delete, stringResource(R.string.cd_chart_draw_delete), onDelete, enabled = enabled)
+            StripIcon(Icons.Outlined.Check, stringResource(R.string.chart_draw_deselect),
+                { onAction(DrawingAction.Deselect) }, active = true, enabled = enabled)
+        }
+    }
+}
+
+/** Keep the same style controls from the first point to the last, including the extra wave action. */
+@Composable
+private fun PlacementStrip(
+    state: DrawingState,
+    onAction: (DrawingAction) -> Unit,
+    onCancel: () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier,
+) {
+    val tool = stringResource(drawingToolLabelRes(state.tool))
+    val waves = state.tool == "anyWaves"
+    val previous = state.step > 1 && state.tool != "brush"
+    val finishWave = waves && state.step > 2
+    val progress = if (state.steps > 0) stringResource(R.string.chart_draw_edit_progress, state.step, state.steps) else null
+    val label = when {
+        progress != null -> stringResource(R.string.chart_draw_progress, tool, state.step, state.steps)
+        state.tool == "brush" -> tool
+        else -> stringResource(R.string.chart_draw_placing, tool)
+    }
+    val measure = rememberTextMeasurer()
+    val labelStyle = TGType.toolbarChip
+    val density = LocalDensity.current
+    fun labelWidth(text: String) = with(density) {
+        // Include the gap after the style group, padding and a pixel of rounding headroom.
+        measure.measure(text, labelStyle, softWrap = false, maxLines = 1).size.width.toDp() + 21.dp
+    }
+    BoxWithConstraints(modifier) {
+        val target = STRIP_TOUCH_DP.dp
+        val fixed = if (state.precise) 2 else 1 // confirm and cancel
+        val maxActions = fixed + when {
+            waves -> 2
+            state.steps > 1 || previous -> 1
+            else -> 0
+        }
+        val available = maxWidth - target * maxActions
+        val minimumLabel = progress?.let { labelWidth(it) } ?: 56.dp
+        val styleWidth = when {
+            state.draftId == null -> 0.dp
+            available >= target * 3 + minimumLabel -> target * 3
+            else -> (available - minimumLabel).coerceIn(target, 80.dp)
+        }
+        val actions = fixed + (if (previous) 1 else 0) + (if (finishWave) 1 else 0)
+        // The label gives up space to Previous and Finish wave. Neither the style buttons
+        // nor the confirm/cancel pair should shift under a finger as the step changes.
+        val fullLabelWidth = labelWidth(label)
+        val space = minOf(available - styleWidth, fullLabelWidth, 220.dp) + target * (maxActions - actions)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            state.draftId?.let { DrawingStyleControls(it, state.draftStyle, styleWidth, enabled, onAction) }
+            if (space >= 32.dp) {
+                StripLabel(if (fullLabelWidth <= space) label else progress ?: tool, space)
+            } else if (space > 0.dp) {
+                Spacer(Modifier.width(space))
+            }
+            if (previous) StripIcon(DrawingIcons.previous, stringResource(R.string.chart_draw_previous),
+                { onAction(DrawingAction.PreviousPoint) }, enabled = enabled)
+            if (finishWave) StripIcon(DrawingIcons.finish, stringResource(R.string.chart_draw_finish),
+                { onAction(DrawingAction.FinishWaves) }, active = true, enabled = enabled)
+            val last = state.steps > 0 && state.step == state.steps
+            if (state.precise) StripIcon(Icons.Outlined.Check,
+                stringResource(if (last) R.string.chart_draw_done else R.string.chart_draw_place),
+                { onAction(DrawingAction.PlacePoint) }, active = true, enabled = enabled)
+            StripIcon(Icons.Outlined.Close, stringResource(R.string.cd_chart_draw_cancel), onCancel, enabled = enabled)
         }
     }
 }
 
 @Composable
-private fun RowScope.StripLabel(text: String) {
+private fun StripLabel(text: String, space: Dp) {
     Box(
         modifier = Modifier
-            .weight(1f, fill = false)
+            .width(space)
+            .padding(start = 4.dp)
             .height(StripPillHeight)
-            .widthIn(max = 220.dp)
-            .clip(StripShape)
+            .clip(RoundedCornerShape(8.dp))
             .background(TG.ChipFill)
-            .border(1.dp, TG.Outline, StripShape)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -460,6 +658,58 @@ private fun StripIcon(
                 tint = when { !enabled -> TG.TextTertiary; active -> TG.Accent; else -> TG.TextPrimary },
                 modifier = Modifier.size(16.dp),
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DrawingStyleSheet(
+    original: DrawingStyle,
+    immersive: Boolean,
+    dismiss: () -> Unit,
+    apply: (DrawingStyle) -> Unit,
+) {
+    var value by remember(original) { mutableStateOf(original) }
+    val palette = drawingPalette()
+    val labels = stringArrayResource(R.array.chart_draw_palette)
+    TGBottomSheet(
+        title = stringResource(R.string.chart_draw_style), onDismiss = dismiss, immersive = immersive,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            SheetCaption(stringResource(R.string.chart_draw_color))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                palette.forEachIndexed { index, color ->
+                    Box(
+                        Modifier.weight(1f).height(48.dp)
+                            .semantics { contentDescription = labels[index] }
+                            .selectable(value.color == index, role = Role.RadioButton) { value = value.copy(color = index) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(Modifier.size(34.dp)
+                            .border(2.dp, if (value.color == index) TG.TextPrimary else Color.Transparent, StripShape)
+                            .padding(5.dp).background(Color(color), StripShape))
+                    }
+                }
+            }
+            SheetCaption(stringResource(R.string.chart_draw_width))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                (1..4).forEach { width ->
+                    Box(
+                        Modifier.weight(1f).height(44.dp).semantics { contentDescription = "$width px" }
+                            .selectable(value.width == width, role = Role.RadioButton) { value = value.copy(width = width) }
+                            .padding(4.dp).background(if (value.width == width) TG.NavPill else TG.ChipFill, StripShape),
+                        contentAlignment = Alignment.Center,
+                    ) { Box(Modifier.fillMaxWidth(0.6f).height(width.dp).background(Color(palette[value.color]), StripShape)) }
+                }
+            }
+            TGSheetOption(label = stringResource(R.string.chart_draw_dashed), checked = value.dashed,
+                onClick = { value = value.copy(dashed = !value.dashed) })
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = dismiss) { Text(stringResource(android.R.string.cancel), color = TG.TextSecondary) }
+                TextButton(onClick = { apply(value) }) { Text(stringResource(android.R.string.ok), color = TG.Accent) }
+            }
         }
     }
 }

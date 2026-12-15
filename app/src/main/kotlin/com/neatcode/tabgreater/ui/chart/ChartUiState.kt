@@ -28,7 +28,7 @@ data class ChartUiState(
     val market: Market? = null,
     val unavailable: Boolean = false,
     val exchangeLabel: String = key.exchange.displayName.uppercase(),
-    val pair: String = key.pair,
+    val pair: String = key.fallbackLabel,
     val priceText: String = PriceFormat.NO_VALUE,
     val changeText: String = PriceFormat.NO_VALUE,
     val isUp: Boolean = true,

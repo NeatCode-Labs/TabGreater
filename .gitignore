@@ -38,6 +38,9 @@ Thumbs.db
 # agent scratch dirs
 .scratch/
 
+# Locally verified index snapshots for the private FOSS prototype only.
+/app/src/fossDebug/assets/index-history-v1.bin
+
 # release artefacts (APK + R8 mapping) stay local
 dist/
 

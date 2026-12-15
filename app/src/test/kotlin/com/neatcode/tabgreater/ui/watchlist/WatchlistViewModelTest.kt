@@ -1,5 +1,6 @@
 package com.neatcode.tabgreater.ui.watchlist
 
+import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.InstrumentKind
@@ -27,6 +28,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -503,6 +505,94 @@ class WatchlistViewModelTest {
         assertEquals("101", prices[btc])
         assertEquals("101", prices[eth])
         assertEquals(1_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `daily context is labelled and never supplies an intraday change`() = runTest(dispatcher) {
+        val main = watchlists.ensureDefault()
+        val key = MarketIndex.TOTAL3.key
+        watchlists.addItems(main, listOf(key, btc))
+        val month = FloatArray(31) { 900f - it * 5 }
+        sparklines.setPoints(key, *month)
+        sparklines.setPoints(btc, 1f, 2f)
+        val tick = ticker(750.0, key).copy(changePct24h = null)
+        live.tickers.value = mapOf(key to tick, btc to ticker(2.0).copy(changePct24h = -30.0))
+        val vm = viewModel()
+        collectState(vm)
+        advanceUntilIdle()
+        fun indexTile() = vm.uiState.value.tiles.single { it.key == key }
+        val tile = indexTile()
+        assertTrue(sparklines.starts.contains(key to SparkPeriod.DAYS_30))
+        assertTrue(sparklines.starts.contains(btc to SparkPeriod.HOURS_24))
+        assertEquals(2, vm.uiState.value.tiles.single { it.key == btc }.spark!!.size)
+        assertTrue(tile.spark!!.contentEquals(month))
+        assertTrue(tile.statusLabel!!.endsWith("30D chart"))
+        assertTrue(tile.statusDescription.contains("24 hours unavailable"))
+        assertFalse(tile.sparkMatchesPeriod)
+        assertNull(tile.changeText)
+        assertNull(tile.highText)
+        assertNull(tile.lowText)
+
+        vm.setSort(SortMode.CHANGE)
+        advanceUntilIdle()
+        assertEquals(listOf(btc, key), vm.uiState.value.tiles.map { it.key })
+
+        // The last day can rise even when the month falls.
+        live.tickers.value = mapOf(key to tick.copy(changePct24h = 1.0), btc to ticker(2.0))
+        advanceUntilIdle()
+        assertEquals("+1.00%", indexTile().changeText)
+        assertTrue(indexTile().isUp)
+        assertFalse(indexTile().sparkMatchesPeriod)
+        vm.setPeriod(SparkPeriod.HOUR_1)
+        advanceUntilIdle()
+        assertNull(indexTile().changeText)
+        assertEquals(31, indexTile().spark!!.size)
+        assertEquals(SparkPeriod.HOUR_1, sparklines.starts.last { it.first == btc }.second)
+        assertEquals(SparkPeriod.DAYS_30, sparklines.starts.last { it.first == key }.second)
+
+        vm.setPeriod(SparkPeriod.DAYS_7)
+        sparklines.setPoints(key, *month.takeLast(8).toFloatArray())
+        advanceUntilIdle()
+        assertEquals(SparkPeriod.DAYS_7, sparklines.starts.last { it.first == key }.second)
+        assertEquals("-4.46%", indexTile().changeText)
+        assertTrue(indexTile().sparkMatchesPeriod)
+        assertTrue(indexTile().statusLabel!!.endsWith("7D chart"))
+        vm.setPeriod(SparkPeriod.DAYS_30)
+        sparklines.setPoints(key, *month)
+        advanceUntilIdle()
+        assertEquals("-16.67%", indexTile().changeText)
+        assertTrue(indexTile().sparkMatchesPeriod)
+    }
+
+    @Test
+    fun `a cached index preview needs three readings and reports only the available days`() = runTest(dispatcher) {
+        val main = watchlists.ensureDefault()
+        val alts = watchlists.createWatchlist("Indices")
+        val key = MarketIndex.BTC_D.key
+        val short = MarketIndex.ETH_D.key
+        watchlists.addItems(main, listOf(btc))
+        watchlists.addItems(alts, listOf(key, short))
+        sparklines.setPoints(key, 53f, 55f, 54f, 52f)
+        sparklines.setPoints(short, 10f, 9f)
+        live.tickers.value = mapOf(short to ticker(9.0, short))
+        val vm = viewModel()
+        collectState(vm)
+        advanceUntilIdle()
+        var preview: WatchlistPageUiState? = null
+        val previewJob = backgroundScope.launch { vm.previewPageState(alts).collect { preview = it } }
+        runCurrent()
+        advanceUntilIdle()
+        val tile = preview!!.tiles.single { it.key == key }
+        assertEquals("Cached · 3D chart", tile.statusLabel)
+        assertEquals("52.00%", tile.priceText)
+        assertNull(tile.changeText)
+        assertEquals(4, tile.spark!!.size)
+        val other = preview!!.tiles.single { it.key == short }
+        assertEquals("Cached", other.statusLabel)
+        assertNull(other.spark)
+        assertEquals("+1.00%", other.changeText)
+        assertEquals(0, sparklines.startsFor(key))
+        previewJob.cancel()
     }
 
     @Test

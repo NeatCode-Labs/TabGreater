@@ -108,7 +108,8 @@ object ExchangeRequests {
                     if (kind == ExchangeFailureKind.RATE_LIMITED) ExchangeFailureKind.DEFERRED else kind, remaining)
             }
             val bounded = client.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
-            bounded.newCall(request).awaitBody { response, body ->
+            bounded.newCall(request).awaitResponse { response ->
+                val body = response.body.string()
                 if (!response.isSuccessful) {
                     val failure = errorFor(response, body)
                     if (failure is ExchangeHttpException && failure.kind == ExchangeFailureKind.RATE_LIMITED) {
@@ -128,7 +129,7 @@ object ExchangeRequests {
     }
 }
 
-private suspend fun Call.awaitBody(decode: (Response, String) -> ExchangeResponse): ExchangeResponse = suspendCancellableCoroutine { continuation ->
+internal suspend fun <T> Call.awaitResponse(decode: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
@@ -136,7 +137,7 @@ private suspend fun Call.awaitBody(decode: (Response, String) -> ExchangeRespons
         }
         override fun onResponse(call: Call, response: Response) {
             try {
-                val result = response.use { decode(it, it.body.string()) }
+                val result = response.use(decode)
                 if (continuation.isActive) continuation.resume(result)
             } catch (e: Exception) {
                 if (continuation.isActive) continuation.resumeWithException(e)

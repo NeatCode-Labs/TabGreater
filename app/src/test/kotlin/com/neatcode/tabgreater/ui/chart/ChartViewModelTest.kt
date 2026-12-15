@@ -19,6 +19,7 @@ import com.neatcode.tabgreater.ui.testing.FakeMarketDataRepository
 import com.neatcode.tabgreater.ui.testing.FakeMarketRepository
 import com.neatcode.tabgreater.ui.testing.FakeSparklineRepository
 import com.neatcode.tabgreater.ui.testing.FakeWatchlistRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -158,6 +159,25 @@ class ChartViewModelTest {
         assertFalse(state.hasTrend)
         assertFalse(state.unavailable)
         assertEquals(key, state.market?.key)
+    }
+
+    @Test
+    fun `a cached micro price keeps its digits while the chart is looking up the market`() = runTest(dispatcher) {
+        val small = MarketKey("binance:ALT/BTC")
+        val ready = CompletableDeferred<Unit>()
+        markets.onRefreshMarket = { _, _ ->
+            ready.await()
+            markets.put(small, pricePrecision = 8)
+        }
+        live.tickers.value = mapOf(small to Ticker(key = small, last = 0.00005311, bid = 0.0000531, timestamp = 4L))
+        val vm = ChartViewModel(small, markets, watchlists, live, sparklines, chartSettings, appSettings, drawingState)
+        collecting(vm)
+        advanceUntilIdle()
+        assertEquals("0.00005311", vm.state.value.priceText)
+        assertEquals("0.0000531", vm.state.value.bidText)
+        ready.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("0.00005310", vm.state.value.bidText)
     }
 
     @Test

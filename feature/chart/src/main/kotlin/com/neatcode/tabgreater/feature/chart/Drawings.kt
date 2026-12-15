@@ -16,6 +16,12 @@ data class DrawingPoint(
     val value: Double? = null,
 )
 
+/** Palette position, logical line width and line pattern. Null style uses the theme defaults. */
+@Serializable
+data class DrawingStyle(val color: Int = 0, val width: Int = 1, val dashed: Boolean = false) {
+    val valid: Boolean get() = color in 0..5 && width in 1..4
+}
+
 /**
  * One completed user drawing, in the shape `chart.js` hands over and takes back.
  *
@@ -31,6 +37,7 @@ data class Drawing(
     val lock: Boolean = false,
     val mode: String = DrawingsCodec.MODE_WEAK,
     val text: String? = null,
+    val style: DrawingStyle? = null,
 )
 
 /** `tg.setDrawings` argument and `drawingsChanged` payload: the drawings of one market. */
@@ -45,7 +52,11 @@ data class DrawingsPayload(
  * `drawingState` payload: what the drawing layer is doing right now.
  *
  * @property drawing an overlay is being placed with [tool].
+ * @property draftId identity of the in-progress overlay. A style change targets only this draft.
+ * @property draftStyle live appearance of that overlay, or null for the chart defaults.
  * @property selectedId the overlay the user tapped, with its template [selectedName].
+ * @property pointCount number of editable anchors on the current selection.
+ * @property editingPoint zero-based anchor being adjusted, or -1 outside a precision edit.
  * @property count completed user drawings on the chart.
  * @property needsTextId a just-placed annotation still waiting for its text.
  * @property needsTextTool the template of [needsTextId] (`simpleAnnotation` or `simpleTag`).
@@ -61,9 +72,20 @@ data class DrawingsPayload(
 data class DrawingState(
     val drawing: Boolean = false,
     val tool: String? = null,
+    val draftId: String? = null,
+    val draftStyle: DrawingStyle? = null,
     val selectedId: String? = null,
     val selectedName: String? = null,
     val selectedLocked: Boolean = false,
+    val selectedStyle: DrawingStyle? = null,
+    val pointCount: Int = 0,
+    val editingPoint: Int = -1,
+    val precise: Boolean = false,
+    val step: Int = 0,
+    val steps: Int = 0,
+    val raised: Boolean = false,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
     val count: Int = 0,
     val needsTextId: String? = null,
     val needsTextTool: String? = null,
@@ -137,6 +159,7 @@ object DrawingsCodec {
         drawing.copy(
             mode = if (drawing.mode in MODES) drawing.mode else MODE_WEAK,
             text = text,
+            style = drawing.style?.takeIf { it.valid },
         )
     }
 

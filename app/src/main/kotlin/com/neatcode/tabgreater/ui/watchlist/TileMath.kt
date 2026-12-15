@@ -27,14 +27,17 @@ internal data class TileNumbers(
 /**
  * Assembles everything a tile needs from the live ticker and the cached sparkline window.
  *
- * The "Sparkline period" sheet drives the sparkline, the % change **and** the
- * high/low/volume together, so only the 24 h period may fall back to the exchange's own
- * rolling statistic; every other period is measured across the window itself.
+ * The selected period drives all the statistics. A longer daily index chart can supply
+ * the latest price, but its first close must never become an hourly or 24 h comparison.
  */
-internal fun tileNumbers(period: SparkPeriod, ticker: Ticker?, spark: Sparkline?): TileNumbers {
+internal fun tileNumbers(
+    period: SparkPeriod,
+    ticker: Ticker?,
+    spark: Sparkline?,
+    chartPeriod: SparkPeriod = period,
+): TileNumbers {
     val price = ticker?.last ?: spark?.lastClose
-    val verified = spark?.takeIf { it.history == com.neatcode.tabgreater.core.data.repo.HistoryState.VERIFIED }
-    if (spark != null && verified == null) {
+    if (spark != null && (chartPeriod != period || spark.history != com.neatcode.tabgreater.core.data.repo.HistoryState.VERIFIED)) {
         return tileNumbers(period, ticker, null).copy(price = price)
     }
     val changePct = changePct(period, ticker, spark)

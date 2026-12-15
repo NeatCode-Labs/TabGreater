@@ -162,6 +162,41 @@ class ChartBridgeTest {
     }
 
     @Test
+    fun `a dated window must include a bar on the requested UTC day and exclude its right boundary`() = runBlocking {
+        val target = ChartTarget(BTC_EUR.key, Timeframe.H1)
+        val before = 1_735_776_000_000L
+        fun bar(at: Long) = Candle(at, 2.0, 3.0, 1.0, 2.5, 6.0)
+        adapter.rows = listOf(bar(before), bar(before - 2 * Timeframe.D1.millis))
+        assertNull(bridge.loadWindow(BTC_EUR, target, before))
+        adapter.rows = listOf(bar(before), bar(before - Timeframe.H1.millis), bar(before - Timeframe.D1.millis))
+        val window = checkNotNull(bridge.loadWindow(BTC_EUR, target, before))
+        assertEquals(target.copy(before = before), window.target)
+        assertEquals(2, window.page.bars.size)
+        assertEquals(before - Timeframe.H1.millis, window.last.timestamp)
+        assertEquals(before, adapter.lastEnd)
+        val wider = checkNotNull(bridge.loadWindow(BTC_EUR, target, before, frame = Timeframe.H4))
+        assertEquals(target.copy(timeframe = Timeframe.H4, before = before), wider.target)
+        assertEquals(Timeframe.H4, adapter.lastFrame)
+        assertTrue(runCatching { bridge.loadWindow(BTC_EUR, target, before, frame = Timeframe.D1) }.isFailure)
+        assertNull(bridge.loadWindow(BTC_EUR, target.copy(timeframe = Timeframe.H4), before))
+        assertTrue(runCatching { bridge.loadWindow(BTC_EUR, target, before + 1) }.isFailure)
+        assertEquals(0, adapter.subscribeCount)
+    }
+
+    @Test
+    fun `history dates are reset on swap and stale page information stays out of the sheet`() {
+        val token = bridge.attachHost()
+        val previous = bridge.onMarketChanged(ChartTarget(BTC_EUR.key, Timeframe.H1), token)
+        val message = """{"action":"historyState","hostGeneration":$token,"targetGeneration":$previous,"payload":{"first":123,"last":456,"count":23,"more":true,"loading":false,"failed":false}}"""
+        bridge.handle(message, NoReply)
+        assertEquals(ChartHistory(123, 456, 23, more = true, loading = false, failed = false), bridge.history.value)
+        bridge.onMarketChanged(ChartTarget(BTC_EUR.key, Timeframe.D1), token)
+        assertNull(bridge.history.value)
+        bridge.handle(message, NoReply)
+        assertNull(bridge.history.value)
+    }
+
+    @Test
     fun `startup failure guard rejects an obsolete host target or page`() {
         val oldHost = bridge.attachHost()
         val oldTarget = bridge.onMarketChanged(ChartTarget(BTC_EUR.key, Timeframe.H1), oldHost)
@@ -296,6 +331,24 @@ class ChartBridgeTest {
     }
 
     @Test
+    fun `draft appearance travels with the active step and clears on completion`() = runBlocking {
+        bridge.handle(
+            """{"action":"drawingState","payload":{"drawing":true,"tool":"segment","step":2,"steps":2,""" +
+                """"draftId":"o12","draftStyle":{"color":5,"width":4,"dashed":true}}}""",
+            NoReply,
+        )
+        assertEquals(
+            DrawingState(
+                drawing = true, tool = "segment", step = 2, steps = 2,
+                draftId = "o12", draftStyle = DrawingStyle(5, 4, true),
+            ),
+            bridge.drawingState.value,
+        )
+        bridge.handle("""{"action":"drawingState","payload":{"drawing":false,"count":1}}""", NoReply)
+        assertEquals(DrawingState(count = 1), bridge.drawingState.value)
+    }
+
+    @Test
     fun `drawingState carries the text tool and the plot area the strip is placed against`() = runBlocking {
         bridge.handle(
             """{"action":"drawingState","payload":{"drawing":false,"selectedId":"o9","selectedName":"simpleTag",""" +
@@ -368,6 +421,9 @@ class ChartBridgeTest {
         val subscriptions = Channel<Pair<Timeframe, MarketKey>>(Channel.UNLIMITED)
         val cancellations = Channel<Boolean>(Channel.UNLIMITED)
         val historyRequests = Channel<Unit>(Channel.UNLIMITED)
+        var rows: List<Candle> = emptyList()
+        var lastEnd: Long? = null
+        var lastFrame: Timeframe? = null
 
         @Volatile
         var subscribeCount = 0
@@ -384,7 +440,9 @@ class ChartBridgeTest {
             limit: Int,
         ): List<Candle> {
             historyRequests.send(Unit)
-            return emptyList()
+            lastEnd = endTime
+            lastFrame = timeframe
+            return rows
         }
 
         override fun watchTickers(markets: List<Market>): Flow<Ticker> = emptyFlow()

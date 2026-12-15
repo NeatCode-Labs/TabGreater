@@ -141,7 +141,7 @@ internal fun PriceStatusSheet(
                         Text(
                             stringResource(
                                 R.string.price_status_pair,
-                                issue.marketLabel?.takeIf(String::isNotBlank) ?: issue.key.pair,
+                                issue.marketLabel?.takeIf(String::isNotBlank) ?: issue.key.fallbackLabel,
                                 issue.key.exchange.displayName,
                             ),
                             style = TGType.sheetItem,
@@ -174,7 +174,7 @@ internal fun PriceStatusSheet(
             horizontalArrangement = Arrangement.End,
         ) {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
-            if (status != PriceRefreshStatus.EMPTY && status != PriceRefreshStatus.CURRENT) {
+            if (status == PriceRefreshStatus.STALE || status == PriceRefreshStatus.ERROR) {
                 TextButton(onClick = onRetry, enabled = !refreshInProgress) {
                     Text(stringResource(R.string.price_status_retry))
                 }

@@ -19,6 +19,7 @@ import com.neatcode.tabgreater.core.live.MarketDataRepository
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 import com.neatcode.tabgreater.core.exchange.exchangeFailureKind
@@ -185,33 +186,23 @@ class WatchlistViewModel(
     private val marketsFlow: Flow<Map<MarketKey, CardMarket>> = combine(keysFlow, foregroundState) { keys, isForeground ->
         keys to isForeground
     }.flatMapLatest { (keys, isForeground) ->
-        if (keys.isEmpty()) {
-            flowOf(emptyMap())
-        } else {
-            flow {
-                // Always render saved labels immediately. The network refresh and second read are
-                // sequential, so the first paint never waits on a source catalogue request.
-                var latest = loadMarketMetadata(keys)
-                emit(latest)
-                if (isForeground) {
-                    refreshMarketCatalog(keys)
-                    latest = loadMarketMetadata(keys, latest)
-                    emit(latest)
-                    marketCatalogRefreshSignals.collect {
-                        refreshMarketCatalog(keys)
-                        latest = loadMarketMetadata(keys, latest)
-                        emit(latest)
-                    }
-                }
-            }
+        if (keys.isEmpty()) return@flatMapLatest flowOf(emptyMap())
+        if (!isForeground) return@flatMapLatest flow { emit(loadMarketMetadata(keys)) }
+        // Each source emits its saved labels before touching the network. A slow catalogue
+        // must not delay another exchange's precision, prices, or inactive-market status.
+        val sources = keys.groupBy { it.exchange }.map { (exchange, group) ->
+            observeSourceMarkets(exchange, group.toSet())
         }
+        combine(sources) { groups -> buildMap { groups.forEach { putAll(it) } } }
     }.map { markets ->
         // Names and settlement conditions only change when exchange metadata changes.
         markets.mapValues { (_, market) -> CardMarket(market, market.cardDisplayLabel()) }
     }.catch { e -> Log.w(TAG, "market lookup failed", e); emit(emptyMap()) }
 
-    private suspend fun refreshMarketCatalog(keys: Set<MarketKey>) {
-        keys.asSequence().map { it.exchange }.distinct().forEach { exchange ->
+    private fun observeSourceMarkets(exchange: ExchangeId, keys: Set<MarketKey>): Flow<Map<MarketKey, Market>> = flow {
+        var latest = loadMarketMetadata(keys)
+        emit(latest)
+        marketCatalogRefreshSignals.onStart { emit(Unit) }.collect {
             try {
                 marketRepository.refreshMarkets(exchange)
             } catch (e: CancellationException) {
@@ -219,6 +210,8 @@ class WatchlistViewModel(
             } catch (e: Exception) {
                 Log.w(TAG, "market catalogue refresh failed for ${exchange.id}", e)
             }
+            latest = loadMarketMetadata(keys, latest)
+            emit(latest)
         }
     }
 
@@ -261,7 +254,9 @@ class WatchlistViewModel(
                     }
                     .throttleTiles(
                         changed = { a, b -> a.ticker?.let { x -> b.ticker?.let { redrawsTile(x, it) } } ?: (a.ticker != b.ticker) },
-                        alwaysChanged = { a, b -> a.freshness != b.freshness || a.failure != b.failure },
+                        alwaysChanged = { a, b ->
+                            a.freshness != b.freshness || a.failure != b.failure || a.loadingFirstPrice != b.loadingFirstPrice
+                        },
                     ) { refreshMs.value }
             }
         }
@@ -285,7 +280,7 @@ class WatchlistViewModel(
     private val sparklinesFlow: Flow<SparklineInputs> = periodFlow
         .flatMapLatest { period ->
             keysFlow.observeEach { key ->
-                sparklineRepository.observeSparkline(key, period)
+                sparklineRepository.observeSparkline(key, MarketIndex.chartPeriod(key, period))
                     .catch { e -> Log.w(TAG, "sparkline failed for ${key.value}", e) }
             }.throttleTiles(::redrawsTile, alwaysChanged = { a, b -> a.history != b.history }) { refreshMs.value }
                 .map { values -> SparklineInputs(period, values) }
@@ -330,6 +325,11 @@ class WatchlistViewModel(
         val issues = priceIssues(inputs, refresh, now)
         val requestedKeys = inputs.items.mapTo(HashSet()) { it.key }
         val refreshing = refresh.activeKeys.any { it in requestedKeys }
+        // Only a genuinely outstanding first load can outlast the short foreground grace.
+        // One old price, a failed call or a missing result still needs attention.
+        val firstLoad = !refreshing && issues.isNotEmpty() && issues.all {
+            it.kind == PriceIssueKind.UNCONFIRMED && inputs.tickers[it.key]?.loadingFirstPrice == true
+        }
         val tilesReady = watchlist?.id == inputs.watchlistId &&
             (requestedKeys.isEmpty() ||
                 (inputs.tickers.keys.containsAll(requestedKeys) && inputs.sparkPeriod == period))
@@ -346,11 +346,11 @@ class WatchlistViewModel(
                 issues.any { it.kind == PriceIssueKind.ERROR } -> PriceRefreshStatus.ERROR
                 refreshing && refresh.recovering -> PriceRefreshStatus.REFRESHING
                 issues.isEmpty() -> PriceRefreshStatus.CURRENT
-                refresh.recovering -> PriceRefreshStatus.REFRESHING
+                refresh.recovering || firstLoad -> PriceRefreshStatus.REFRESHING
                 else -> PriceRefreshStatus.STALE
             },
             priceIssues = issues,
-            refreshInProgress = refreshing,
+            refreshInProgress = refreshing || firstLoad,
             shrinkZeros = extras.shrinkZeros,
             selectedIds = pruneSelection(extras.selected, tiles),
             itemCounts = extras.counts,
@@ -415,7 +415,7 @@ class WatchlistViewModel(
         items.asSequence().map { it.key }.distinct().map { key ->
             async {
                 key to try {
-                    sparklineRepository.cached(key, period)
+                    sparklineRepository.cached(key, MarketIndex.chartPeriod(key, period))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -747,11 +747,25 @@ class WatchlistViewModel(
             val cardMarket = inputs.markets[item.key]
             val market = cardMarket?.market
             val ended = market?.dailyContractEnded(now) == true
-            val precision = market?.pricePrecision ?: DEFAULT_PRECISION
-            val pair = cardMarket?.label ?: item.key.pair
+            val index = MarketIndex.from(item.key)
+            val pair = cardMarket?.label ?: item.key.fallbackLabel
             val isEventOutcome = market?.instrumentKind == InstrumentKind.OUTCOME
             val marketContext = PriceFormat.cardUnit(market?.unit, pair)
-            val numbers = tileNumbers(period, ticker, spark)
+            val chartPeriod = MarketIndex.chartPeriod(item.key, period)
+            val numbers = tileNumbers(period, ticker, spark, chartPeriod)
+            val precision = market?.pricePrecision ?: PriceFormat.fallbackPrecision(numbers.price)
+            val chartDays = if (index != null) MarketIndex.chartDays(spark?.points?.size ?: 0) else null
+            val status = when {
+                ended -> "Ended"
+                market?.active == false -> "Inactive"
+                marketState?.loadingFirstPrice == true -> "Loading"
+                numbers.price == null -> "No data"
+                marketState?.freshness == PriceFreshness.OLD -> "Old"
+                marketState?.freshness != PriceFreshness.CURRENT -> "Cached"
+                index != null -> "Daily"
+                spark != null && spark.history != HistoryState.VERIFIED -> "History"
+                else -> null
+            }
             TileRow(
                 item = item,
                 price = numbers.price,
@@ -764,25 +778,25 @@ class WatchlistViewModel(
                     marketContext = marketContext,
                     isEventOutcome = isEventOutcome,
                     twoLineLabel = isEventOutcome || '\n' in pair || pair.length > MAX_SINGLE_LINE_LABEL_CHARS,
-                    priceText = numbers.price?.let { PriceFormat.formatPriceCompact(it, precision) },
+                    priceText = numbers.price?.let { index?.format(it) ?: PriceFormat.formatPriceCompact(it, precision) },
                     changeText = numbers.changePct?.let { PriceFormat.formatChangePct(it) },
-                    absChangeText = absChangeText(numbers.absChange, numbers.changePct, precision),
+                    absChangeText = if (index != null) null else absChangeText(numbers.absChange, numbers.changePct, precision),
                     highText = numbers.high?.let { PriceFormat.formatPriceCompact(it, precision) },
                     lowText = numbers.low?.let { PriceFormat.formatPriceCompact(it, precision) },
                     volumeText = numbers.volume?.let { PriceFormat.formatVolume(it) },
-                    isUp = (numbers.changePct ?: 0.0) >= 0.0,
-                    spark = spark?.points?.takeIf { it.size >= 2 },
+                    isUp = numbers.changePct != null && numbers.changePct >= 0.0,
+                    sparkMatchesPeriod = chartPeriod == period,
+                    spark = spark?.points?.takeIf { if (index != null) chartDays != null else it.size >= 2 },
                     accent = item.accentColor,
-                    statusLabel = when {
-                        ended -> "Ended"
-                        market?.active == false -> "Inactive"
-                        numbers.price == null -> "No data"
-                        marketState?.freshness == PriceFreshness.OLD -> "Old"
-                        marketState?.freshness != PriceFreshness.CURRENT -> "Cached"
-                        spark != null && spark.history != HistoryState.VERIFIED -> "History"
-                        else -> null
-                    },
-                    statusDescription = if (ended) {
+                    statusLabel = if (chartDays != null) "$status · ${chartDays}D chart" else status,
+                    statusDescription = if (index != null) {
+                        listOfNotNull(
+                            "Daily market cap snapshot",
+                            chartDays?.let { "$it-day chart" },
+                            "Change over ${period.label} " + (numbers.changePct?.let(PriceFormat::formatChangePct) ?: "unavailable"),
+                            "Powered by CoinGecko",
+                        ).joinToString(" · ")
+                    } else if (ended) {
                         "This daily contract has ended. Any displayed price belongs to that contract."
                     } else listOfNotNull(
                         if (market?.active == false) "Market is inactive" else null,
@@ -811,7 +825,6 @@ class WatchlistViewModel(
 }
 
 private const val MARKET_CATALOG_REFRESH_MS = 10L * 60 * 1_000
-private const val DEFAULT_PRECISION = 2
 private const val OUTCOME_ROLLOVER_RETRY_MS = 5L * 60 * 1_000
 private const val DAILY_ROLLOVER_LEAD_WINDOW_MS = 24L * 60 * 60 * 1_000
 
@@ -915,10 +928,10 @@ private fun priceIssues(inputs: TileInputs, refresh: RefreshUi, now: Long): List
         PriceRefreshIssue(
             key = item.key,
             kind = kind,
-            marketLabel = cardMarket?.label?.replace('\n', ' ') ?: item.key.pair,
+            marketLabel = cardMarket?.label?.replace('\n', ' ') ?: item.key.fallbackLabel,
             lastTradeAtEpochMs = trade?.timestamp,
             lastTradePrice = trade?.let {
-                val price = PriceFormat.formatPriceCompact(it.last, market?.pricePrecision ?: DEFAULT_PRECISION)
+                val price = PriceFormat.formatPriceCompact(it.last, market?.pricePrecision ?: PriceFormat.fallbackPrecision(it.last))
                 val unit = PriceFormat.compactUnit(market?.unit) ?: item.key.quote
                 "$price $unit"
             },

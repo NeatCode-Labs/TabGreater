@@ -29,6 +29,15 @@ internal fun normaliseSearchQuery(raw: String): String = buildString(raw.length)
 
 private val searchWhitespace = Regex("\\s+")
 
+private val perpetualAlias = Regex(
+    """^([\p{L}\d_-]+(?:\s*/\s*[\p{L}\d_-]+)?)(?:\s*\.P|\s+PERP(?:ETUAL)?)$""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** Strip a contract suffix before compacting punctuation. Names such as PERP and PERP/USDT stay literal. */
+internal fun perpetualSearchBase(raw: String): String? =
+    perpetualAlias.matchEntire(raw.trim())?.groupValues?.get(1)
+
 /** Keep punctuation literal in names, outcome thresholds and source identifiers. */
 internal fun normaliseSearchText(raw: String): String = raw.trim().replace(searchWhitespace, " ")
 

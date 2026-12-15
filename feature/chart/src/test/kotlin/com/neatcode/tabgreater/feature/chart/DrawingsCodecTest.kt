@@ -35,9 +35,18 @@ class DrawingsCodecTest {
         val encoded = DrawingsCodec.encode(listOf(segment))
         assertEquals(
             """[{"name":"segment","points":[{"timestamp":1727100000000,"value":63120.5},""" +
-                """{"timestamp":1727200000000,"value":64000.0}],"lock":false,"mode":"weak_magnet","text":null}]""",
+                """{"timestamp":1727200000000,"value":64000.0}],"lock":false,"mode":"weak_magnet","text":null,"style":null}]""",
             encoded,
         )
+    }
+
+    @Test
+    fun `style round trips and invalid styles fall back without losing points`() {
+        val styled = segment.copy(style = DrawingStyle(5, 4, true))
+        assertEquals(styled, DrawingsCodec.decode(DrawingsCodec.encode(listOf(styled))).single())
+        for (invalid in listOf(DrawingStyle(-1), DrawingStyle(6), DrawingStyle(0, 0), DrawingStyle(2, 5))) {
+            assertEquals(segment, DrawingsCodec.decode(DrawingsCodec.encode(listOf(segment.copy(style = invalid)))).single())
+        }
     }
 
     @Test

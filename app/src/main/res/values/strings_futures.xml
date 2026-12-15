@@ -1,0 +1,34 @@
+<resources>
+    <string name="chart_futures">Futures</string>
+    <string name="chart_basis_mark">Mark</string>
+    <string name="chart_basis_index">Index</string>
+    <string name="chart_expand_futures">Show prices, funding and open interest</string>
+    <string name="chart_collapse_futures">Hide futures details</string>
+    <string name="chart_expanded">Expanded</string>
+    <string name="chart_collapsed">Collapsed</string>
+    <string name="chart_stat_h">H</string>
+    <string name="chart_stat_l">L</string>
+    <string name="chart_stat_vol">Vol</string>
+    <string name="chart_last">Last</string>
+    <string name="chart_mark">Mark price</string>
+    <string name="chart_index">Index price</string>
+    <string name="chart_funding">Funding · %1$s</string>
+    <string name="chart_funding_stacked">Funding\n%1$s</string>
+    <string name="chart_interest">Open interest</string>
+    <string name="chart_oi_short">OI</string>
+    <string name="chart_interest_loading">Loading OI history…</string>
+    <string name="chart_interest_unavailable">OI history unavailable</string>
+    <string name="chart_interest_history">OI chart · %1$s</string>
+    <string name="chart_interest_toggle">Show open interest history</string>
+    <string name="chart_interest_value">%1$s %2$s</string>
+    <string name="chart_interest_quote">%1$s · %2$s USDT</string>
+    <string name="chart_interest_quote_stacked">%1$s\n%2$s USDT</string>
+    <string name="chart_volume_last_only">Last only</string>
+    <string name="chart_futures_details">Perpetual details</string>
+    <string name="chart_funding_rate">Funding rate</string>
+    <string name="chart_next_funding">Next funding</string>
+    <string name="chart_countdown">Time left</string>
+    <string name="chart_interest_quote_value">Open interest value</string>
+    <string name="chart_interest_time">OI updated</string>
+    <string name="chart_futures_note">The header shows the last trade. Select Mark or Index to change the chart. Tap Open interest for the historical series. The ≈ estimate uses the mark price. OI history covers up to 30 days, with a minimum interval of 5 minutes.</string>
+</resources>

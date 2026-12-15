@@ -1,5 +1,8 @@
 package com.neatcode.tabgreater.core.data.popular
 
+import com.neatcode.tabgreater.core.model.IndexCaps
+import java.time.Instant
+
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -25,18 +28,20 @@ class PopularPairParser(private val quote: String = POPULAR_QUOTE) {
      * The first [limit] chartable bases of [body], highest market cap first, as `BASE/[quote]`.
      * Stablecoins and wrapped / staked receipts are dropped by [PopularPairRules].
      */
-    fun parse(body: String, limit: Int = DEFAULT_LIMIT): List<String> {
-        if (limit <= 0) return emptyList()
+    fun parse(body: String, limit: Int = DEFAULT_LIMIT): List<String> = ranking(body, limit)?.pairs.orEmpty()
+
+    fun ranking(body: String, limit: Int = DEFAULT_LIMIT): MarketRanking? {
+        if (limit <= 0) return null
         val coins = try {
             json.decodeFromString<List<CoinDto>>(body)
         } catch (e: SerializationException) {
-            return emptyList()
+            return null
         }
-        return coins.asSequence()
+        val ordered = coins.sortedByDescending { it.marketCap ?: 0.0 }
+        val pairs = ordered.asSequence()
             // The endpoint is already ordered by market cap; re-sorting keeps this correct even
             // if a caller ever passes an unordered body. sortedByDescending is stable, so rows
             // without a market cap keep the feed's own order.
-            .sortedByDescending { it.marketCap ?: 0.0 }
             .filterNot { PopularPairRules.isExcluded(it.id, it.symbol, it.name) }
             .map { it.symbol.trim().uppercase(Locale.ROOT) }
             .filter { SYMBOL.matches(it) }
@@ -44,6 +49,25 @@ class PopularPairParser(private val quote: String = POPULAR_QUOTE) {
             .take(limit)
             .map { "$it/$quote" }
             .toList()
+        if (pairs.isEmpty()) return null
+        val updated = ordered.mapNotNull { coin ->
+            coin.lastUpdated?.let { raw -> runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull() }
+        }.maxOrNull()
+        return MarketRanking(pairs, caps(ordered), updated)
+    }
+
+    /** A partial or duplicated response can still drive search, but cannot shrink the denominator. */
+    private fun caps(ordered: List<CoinDto>): IndexCaps? {
+        if (ordered.size != 125 || ordered.any { it.id.isBlank() || (it.marketCap ?: 0.0) <= 0.0 }) return null
+        val amounts = ordered.associate { it.id to (it.marketCap ?: return null) }
+        if (amounts.size != ordered.size) return null
+        return IndexCaps(
+            total = amounts.values.sum(),
+            bitcoin = amounts["bitcoin"] ?: return null,
+            ethereum = amounts["ethereum"] ?: return null,
+            tether = amounts["tether"] ?: return null,
+            topTen = ordered.take(10).sumOf { it.marketCap ?: 0.0 },
+        ).takeIf { it.valid }
     }
 
     /** The fields of a `/coins/markets` row this app reads; everything else is ignored. */
@@ -53,6 +77,7 @@ class PopularPairParser(private val quote: String = POPULAR_QUOTE) {
         val symbol: String = "",
         val name: String = "",
         @SerialName("market_cap") val marketCap: Double? = null,
+        @SerialName("last_updated") val lastUpdated: String? = null,
     )
 
     private companion object {

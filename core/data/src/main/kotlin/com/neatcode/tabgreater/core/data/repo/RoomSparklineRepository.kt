@@ -3,6 +3,7 @@ package com.neatcode.tabgreater.core.data.repo
 import android.os.SystemClock
 import android.util.Log
 import com.neatcode.tabgreater.core.data.db.CandleDao
+import com.neatcode.tabgreater.core.data.popular.MarketIndexAdapter
 import com.neatcode.tabgreater.core.exchange.*
 import com.neatcode.tabgreater.core.model.*
 import kotlinx.coroutines.*
@@ -70,6 +71,11 @@ class RoomSparklineRepository(
     }
 
     override fun observeSparkline(key: MarketKey, period: SparkPeriod): Flow<Sparkline> = flow {
+        if (key.exchange == ExchangeId.INDICES) {
+            val adapter = registry.getOrNull(key.exchange) as? MarketIndexAdapter
+            emitAll(adapter?.observeSpark(key, period) ?: flowOf(Sparkline.EMPTY))
+            return@flow
+        }
         val session = acquire(Key(key, period))
         try {
             entriesLock.withLock {
@@ -177,6 +183,7 @@ class RoomSparklineRepository(
     override suspend fun refresh(keys: Collection<MarketKey>, period: SparkPeriod) {
         val failures = mutableListOf<Throwable>()
         for (key in keys.distinct()) {
+            if (key.exchange == ExchangeId.INDICES) continue // Refreshed with the daily ranking.
             val adapter = registry.getOrNull(key.exchange) ?: continue
             val session = acquire(Key(key, period))
             try {
@@ -259,6 +266,9 @@ class RoomSparklineRepository(
     }
 
     override suspend fun cached(key: MarketKey, period: SparkPeriod): Sparkline {
+        if (key.exchange == ExchangeId.INDICES) {
+            return (registry.getOrNull(key.exchange) as? MarketIndexAdapter)?.cachedSpark(key, period) ?: Sparkline.EMPTY
+        }
         entriesLock.withLock {
             entries[Key(key, period)]?.let { return it.state.value }
             retained[Key(key, period)]?.let { return snapshot(Key(key, period), it.bars, it.refreshedAt, it.history) }

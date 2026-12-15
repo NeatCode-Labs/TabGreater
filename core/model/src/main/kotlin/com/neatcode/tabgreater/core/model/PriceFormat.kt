@@ -61,6 +61,11 @@ object PriceFormat {
         return if (negative) "-" + group(plain) else group(plain)
     }
 
+    /** A quote can arrive before its catalogue entry. Preserve its decimals until the tick size is known. */
+    fun fallbackPrecision(value: Double?): Int =
+        if (value == null || !value.isFinite()) 2
+        else BigDecimal.valueOf(value).stripTrailingZeros().scale().coerceIn(2, MAX_PRECISION)
+
     /** Compact card/widget price: rounds to source precision, then removes only trailing zeroes. */
     fun formatPriceCompact(value: Double, precision: Int): String =
         formatPrice(value, precision).let { formatted ->

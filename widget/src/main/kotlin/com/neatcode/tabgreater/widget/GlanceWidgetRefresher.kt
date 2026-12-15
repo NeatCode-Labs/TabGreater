@@ -13,6 +13,7 @@ import com.neatcode.tabgreater.core.data.repo.MarketRepository
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
 import com.neatcode.tabgreater.core.live.MarketDataRepository
 import com.neatcode.tabgreater.core.live.WidgetRefresher
+import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.SparkPeriod
@@ -153,8 +154,9 @@ class GlanceWidgetRefresher internal constructor(
         val precision = market?.pricePrecision
         // Read regardless of `showSparkline`: the points also back the 24 h change when the
         // ticker carries none (Kraken over REST), and the widget itself decides whether to draw.
-        val history = sparklines.cached(config.key, SparkPeriod.HOURS_24)
-        val spark = if (includeSparklines) history.points.toList() else previous?.spark.orEmpty()
+        val period = MarketIndex.chartPeriod(config.key, SparkPeriod.HOURS_24)
+        val history = sparklines.cached(config.key, period)
+        val spark = if (includeSparklines || period != SparkPeriod.HOURS_24) history.points.toList() else previous?.spark.orEmpty()
         val model = WidgetModelFactory.build(
             config = config,
             ticker = ticker,
@@ -179,7 +181,9 @@ class GlanceWidgetRefresher internal constructor(
     }
 
     private suspend fun loadSpark(key: MarketKey): List<Float> =
-        runCatching { sparklines.cached(key, SparkPeriod.HOURS_24).points.toList() }.getOrElse { emptyList() }
+        runCatching {
+            sparklines.cached(key, MarketIndex.chartPeriod(key, SparkPeriod.HOURS_24)).points.toList()
+        }.getOrElse { emptyList() }
 
     private suspend fun previousModel(glanceId: GlanceId): WidgetRenderModel? = try {
         getAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId)[TickerWidget.MODEL]

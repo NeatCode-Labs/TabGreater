@@ -74,7 +74,7 @@ internal fun LargeTile(
 
             Sparkline(
                 values = tile.spark,
-                color = trend,
+                color = tile.sparkColor(),
                 modifier = Modifier
                     .padding(start = TGDimens.SPARK_LARGE_START_DP.dp)
                     .fillMaxWidth()

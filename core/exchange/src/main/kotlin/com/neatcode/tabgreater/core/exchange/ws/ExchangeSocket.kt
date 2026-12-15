@@ -98,6 +98,10 @@ class ExchangeSocket(
     @Volatile
     var onReconnected: (() -> Unit)? = null
 
+    /** Called on every handshake for owners that rebuild subscription commands for each session. */
+    @Volatile
+    var onConnected: (() -> Unit)? = null
+
     private var loopJob: Job? = null
     private var senderJob: Job? = null
 
@@ -105,7 +109,8 @@ class ExchangeSocket(
     @Volatile
     private var hasOpened = false
     private var webSocket: WebSocket? = null
-    private val outbound = Channel<String>(Channel.UNLIMITED)
+    private data class Frame(val text: String, val session: WebSocket? = null)
+    private val outbound = Channel<Frame>(Channel.UNLIMITED)
 
     /** Starts the connection loop. Calling it again while connected is a no-op. */
     fun connect() {
@@ -130,6 +135,7 @@ class ExchangeSocket(
             webSocket = null
         }
         onReconnected = null
+        onConnected = null
         sender?.cancel()
         while (outbound.tryReceive().isSuccess) { /* drain */ }
         // Cancel the loop first so the listener's onFailure/onClosed is not reported as a drop.
@@ -145,23 +151,32 @@ class ExchangeSocket(
      * retried on the next connection.
      */
     fun send(text: String) {
-        outbound.trySend(text)
+        outbound.trySend(Frame(text))
+    }
+
+    /** Queues a command for the open session only, since a reconnect will rebuild its subscriptions. */
+    fun sendOnCurrentSession(text: String) {
+        val current = synchronized(lock) { webSocket } ?: return
+        if (_state.value == SocketState.OPEN) outbound.trySend(Frame(text, current))
     }
 
     private suspend fun runSender() {
         while (coroutineContext.isActive) {
-            val text = outbound.receive()
+            val frame = outbound.receive()
             var delivered = false
             while (!delivered && coroutineContext.isActive) {
+                if (frame.session != null && synchronized(lock) { webSocket } !== frame.session) break
                 _state.first { it == SocketState.OPEN }
                 val socket = synchronized(lock) { webSocket }
-                delivered = socket != null && socket.send(text)
+                if (frame.session != null && socket !== frame.session) break
+                delivered = socket != null && socket.send(frame.text)
                 if (!delivered) {
+                    if (frame.session != null) break
                     // The connection dropped between OPEN and send(): wait for the next session.
                     _state.first { it != SocketState.OPEN }
                 }
             }
-            if (minSendGapMs > 0) delay(minSendGapMs)
+            if (delivered && minSendGapMs > 0) delay(minSendGapMs)
         }
     }
 
@@ -242,6 +257,7 @@ class ExchangeSocket(
             hasOpened = true
             _state.value = SocketState.OPEN
             logger("$name: connected")
+            onConnected?.invoke()
             if (isReconnect) onReconnected?.invoke()
         }
 

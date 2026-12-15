@@ -204,12 +204,14 @@ class MexcAdapter(
             "limit" to clamped.toString(),
         )
         if (endTime != null) {
-            // api.mexc.com ignores a lone endTime and answers with the newest window, so paging
-            // older history needs an explicit range. The bar starting exactly at endTime still
-            // comes back, and `ExchangeAdapter.fetchOHLCV` documents endTime as exclusive — hence
-            // the filter, which keeps the seam bar out of KLineChart's un-deduplicated `forward`.
-            query += "startTime" to (endTime - clamped * timeframe.millis).toString()
-            query += "endTime" to endTime.toString()
+            // MEXC ignores an endTime without a startTime and truncates an oversized range
+            // from the newest side. Request no more than 500 bars and exclude the seam.
+            val start = if (timeframe == Timeframe.MN1) {
+                java.time.Instant.ofEpochMilli(endTime).atZone(java.time.ZoneOffset.UTC)
+                    .minusMonths(clamped.toLong()).toInstant().toEpochMilli()
+            } else endTime - clamped * timeframe.millis
+            query += "startTime" to start.coerceAtLeast(0).toString()
+            query += "endTime" to (endTime - 1).toString()
         }
         val bars = parseKlines(get(PATH_KLINES, query, WEIGHT_KLINES))
         if (endTime == null) bars else bars.filter { it.openTime < endTime }
@@ -460,7 +462,7 @@ class MexcAdapter(
         private const val BUCKET_CAPACITY = 500.0
         private const val BUCKET_REFILL_PER_SECOND = 50.0
 
-        private const val MAX_KLINES = 1000
+        private const val MAX_KLINES = 500
         private const val KLINE_POLL_LIMIT = 2
 
         /** Poll ticks (whole snapshots, not single tickers) buffered for a lagging collector. */

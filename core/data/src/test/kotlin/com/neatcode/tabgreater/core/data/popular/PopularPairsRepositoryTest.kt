@@ -124,9 +124,9 @@ class PopularPairsRepositoryTest {
             var calls = 0
                 private set
 
-            override suspend fun fetch(): List<String>? {
+            override suspend fun fetch(): MarketRanking? {
                 calls++
-                return answer
+                return answer?.let(::MarketRanking)
             }
         }
         val repository = PopularPairsRepository(cache, source, clock = { now })
@@ -145,8 +145,8 @@ class PopularPairsRepositoryTest {
 
     private class FakeCache(var entry: CachedPopularPairs? = null) : PopularPairsCache {
         override suspend fun read(): CachedPopularPairs? = entry
-        override suspend fun write(pairs: List<String>, fetchedAtMs: Long) {
-            entry = CachedPopularPairs(pairs, fetchedAtMs)
+        override suspend fun write(ranking: CachedPopularPairs) {
+            entry = ranking
         }
     }
 
@@ -154,9 +154,9 @@ class PopularPairsRepositoryTest {
         var calls = 0
             private set
 
-        override suspend fun fetch(): List<String>? {
+        override suspend fun fetch(): MarketRanking? {
             calls++
-            return answer
+            return answer?.let(::MarketRanking)
         }
     }
 

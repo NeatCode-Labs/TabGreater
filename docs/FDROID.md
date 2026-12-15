@@ -197,6 +197,11 @@ Linux environment; the pipeline does the same job.
   find it. Build it from a clean clone of the tag with JDK 21, so it matches what F-Droid builds.
 - Add `metadata/en-US/changelogs/<versionCode>.txt` in this repository for each release — that is the
   "What's New" F-Droid clients show.
+- The app uses public market-data APIs from Binance, Gate.io, Hyperliquid, Kraken, KuCoin and MEXC,
+  and public archives from Binance, Gate.io and Kraken for supported history. CoinGecko's public
+  ranking supplies quick-add suggestions and daily market indices, with one shared request per
+  24-hour period at most. Index history builds on the device from successful readings. See the
+  [privacy policy](PRIVACY.md) for what these requests contain.
 - If the build recipe needs changing (new AGP, new NDK, a new prebuild step), that is a merge request
   against the upstream `master` of `fdroiddata`.
 - Watch https://f-droid.org/packages/com.neatcode.tabgreater/ after each tag. A new version takes a

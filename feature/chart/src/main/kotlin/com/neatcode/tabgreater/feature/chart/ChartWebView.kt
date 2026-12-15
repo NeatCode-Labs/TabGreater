@@ -145,6 +145,8 @@ private fun createChartWebView(
 object ChartWebViewCache {
 
     private var cached: WebView? = null
+    // Resources on a cached View change in place. Keep the value its renderer was built for.
+    private var cachedDensityDpi = 0
     private var owner: ChartBridge? = null
     private var hostVisible = false
     private val _generation = mutableIntStateOf(0)
@@ -176,6 +178,11 @@ object ChartWebViewCache {
         appearance: ChartAppearance,
         visible: Boolean,
     ): Result<WebView> {
+        val densityDpi = context.resources.configuration.densityDpi
+        // A reparented renderer can still composite at the old display scale even though
+        // CSS reports the new size. This clips the axes and misaligns drawing hit targets.
+        // ChartView already keys the incoming host on density, so no extra restart is needed.
+        if (cached != null && cachedDensityDpi != densityDpi) discardCachedPage()
         owner = bridge
         hostVisible = visible
         val existing = cached
@@ -187,7 +194,10 @@ object ChartWebViewCache {
         }
         // Application context: the WebView outlives the activity that first showed it.
         return try {
-            Result.success(createChartWebView(context.applicationContext, bridge, debuggable, appearance).also { cached = it })
+            Result.success(createChartWebView(context.applicationContext, bridge, debuggable, appearance).also {
+                cached = it
+                cachedDensityDpi = densityDpi
+            })
         } catch (error: Exception) {
             Log.e(CHART_LOG_TAG, "WebView construction failed", error)
             detachBridge()
@@ -263,13 +273,18 @@ object ChartWebViewCache {
     }
 
     private fun destroyCached() {
+        discardCachedPage()
+        _generation.intValue++
+    }
+
+    private fun discardCachedPage() {
         detachBridge()
         cached?.let { view ->
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
         }
         cached = null
-        _generation.intValue++
+        cachedDensityDpi = 0
     }
 
     private fun detachBridge() {

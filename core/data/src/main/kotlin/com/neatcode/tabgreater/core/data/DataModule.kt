@@ -5,6 +5,7 @@ import com.neatcode.tabgreater.core.data.db.TabGreaterDatabase
 import com.neatcode.tabgreater.core.data.db.TransactionRunner
 import com.neatcode.tabgreater.core.data.maintenance.CacheMaintenance
 import com.neatcode.tabgreater.core.data.popular.CoinGeckoPopularPairsSource
+import com.neatcode.tabgreater.core.data.popular.IndexArchive
 import com.neatcode.tabgreater.core.data.popular.PopularPairsCache
 import com.neatcode.tabgreater.core.data.popular.PopularPairsRepository
 import com.neatcode.tabgreater.core.data.popular.PopularPairsSource
@@ -84,10 +85,14 @@ val dataModule = module {
 
     single { ExchangeRegistry(getAll<ExchangeAdapter>()) }
 
-    // Quick-add chips of the "+ Ticker" screen: CoinGecko ranking, cached for 24 h.
-    single<PopularPairsCache> { PopularPairsStore(androidContext()) }
-    single<PopularPairsSource> { CoinGeckoPopularPairsSource(get()) }
-    single { PopularPairsRepository(get(), get()) }
+    // Search, indices and widgets share one daily ranking, including on an HTTP error.
+    single { PopularPairsStore(androidContext()) }
+    single<PopularPairsCache> { get<PopularPairsStore>() }
+    single<PopularPairsSource> { CoinGeckoPopularPairsSource(get(), get<PopularPairsStore>()) }
+    single {
+        val archive = IndexArchive(androidContext().assets)
+        PopularPairsRepository(get(), get(), archive = archive::read)
+    }
 
     single<WatchlistRepository> { RoomWatchlistRepository(get(), get(), get()) }
     single<MarketRepository> {

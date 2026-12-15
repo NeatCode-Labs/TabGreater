@@ -10,7 +10,8 @@ enum class ExchangeId(val id: String, val displayName: String) {
     KRAKEN("kraken", "Kraken"),
     KUCOIN("kucoin", "KuCoin"),
     MEXC("mexc", "MEXC"),
-    HYPERLIQUID("hyperliquid", "Hyperliquid");
+    HYPERLIQUID("hyperliquid", "Hyperliquid"),
+    INDICES("indices", "Market indices");
 
     /**
      * Two letters that still tell the supported exchanges apart at 10 dp — the badge the tiles, the
@@ -25,6 +26,7 @@ enum class ExchangeId(val id: String, val displayName: String) {
             KUCOIN -> "KC"
             MEXC -> "MX"
             HYPERLIQUID -> "HL"
+            INDICES -> "IX"
         }
 
     companion object {

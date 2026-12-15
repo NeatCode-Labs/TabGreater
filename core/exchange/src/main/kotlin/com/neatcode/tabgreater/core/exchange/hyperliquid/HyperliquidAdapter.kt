@@ -24,7 +24,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -207,22 +206,24 @@ class HyperliquidAdapter(
         limit: Int,
     ): List<Candle> = withContext(Dispatchers.IO) {
         val wanted = limit.coerceIn(1, MAX_CANDLES)
-        val endInclusive = ((endTime ?: System.currentTimeMillis()) - 1).coerceAtLeast(0)
+        // Older shards round endTime down to the bucket before applying the exclusive
+        // bound. Subtracting a millisecond would drop the last full candle of each page.
+        val upper = (endTime ?: System.currentTimeMillis()).coerceAtLeast(0)
         val intervalMillis = timeframe.millis.coerceAtLeast(MINUTE_MS)
-        val startTime = (endInclusive - intervalMillis * wanted).coerceAtLeast(0)
+        val startTime = (upper - intervalMillis * wanted).coerceAtLeast(0)
         val request = info(
             "candleSnapshot",
             "req" to buildJsonObject {
                 put("coin", market.nativeSymbol)
                 put("interval", timeframe.apiInterval())
                 put("startTime", startTime)
-                put("endTime", endInclusive)
+                put("endTime", upper)
             },
         )
         val now = System.currentTimeMillis()
         request.jsonArray.mapNotNull { element ->
             runCatching { json.decodeFromJsonElement<CandleDto>(element).toCandle(now) }.getOrNull()
-        }.sortedBy(Candle::openTime).takeLast(wanted)
+        }.filter { it.openTime < upper }.sortedBy(Candle::openTime).takeLast(wanted)
     }
 
     override fun watchTickers(markets: List<Market>): Flow<Ticker> = channelFlow {
@@ -277,7 +278,9 @@ class HyperliquidAdapter(
             subscriptionBook.queueSubscribe(acquired.fresh)
             awaitCancellation()
         } finally {
-            reader.cancelAndJoin()
+            // This flow is already cancelled. A suspending join could skip reference release.
+            // channelFlow waits for its child reader after this non-suspending cleanup.
+            reader.cancel()
             val released = subscriptionBook.release(keys)
             subscriptionBook.queueUnsubscribe(released.gone)
             if (released.isEmpty) closeSocketWhenIdle()
@@ -305,7 +308,7 @@ class HyperliquidAdapter(
             subscriptionBook.queueSubscribe(acquired.fresh)
             awaitCancellation()
         } finally {
-            reader.cancelAndJoin()
+            reader.cancel()
             val released = subscriptionBook.release(listOf(subscription.key))
             subscriptionBook.queueUnsubscribe(released.gone)
             if (released.isEmpty) closeSocketWhenIdle()

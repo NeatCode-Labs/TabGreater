@@ -64,6 +64,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
@@ -99,6 +100,8 @@ import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.MarketIndex
+import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.TGColors
 import com.neatcode.tabgreater.core.model.TGDimens
@@ -188,8 +191,7 @@ class WidgetConfigActivity : ComponentActivity() {
     /**
      * The real price, 24 h change and cached 24 h closes of the picked pair, so the preview shows
      * what the widget will actually draw instead of a fixed sample (F5-4). Cache-only, exactly
-     * like [GlanceWidgetRefresher]: the configuration screen never blocks on the network, and the
-     * sample stands in until the pair is known.
+     * like [GlanceWidgetRefresher]. Missing data stays blank until a real reading is available.
      */
     private suspend fun previewModel(key: MarketKey): WidgetRenderModel? {
         val ticker = refresher.tickerFor(key) ?: return null
@@ -548,6 +550,7 @@ private fun WidgetConfigScreen(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (showAppearance) {
                 AppearancePane(
+                    daily = MarketIndex.from(selected) != null,
                     backgroundArgb = background,
                     onBackgroundChange = { background = it },
                     alpha = alpha,
@@ -596,7 +599,7 @@ private fun WidgetConfigScreen(
  * slots are shown — a 2 × 1 beside a taller one — not because they are different layouts (they are
  * the same picture at two scales, which is the point) but so colour, transparency and the
  * sparkline are judged at both. [data] is the pair's real cached price/change/sparkline once it is
- * known; until then the synthetic sample stands in, so the preview is never empty (F5-4).
+ * known. A preview must not invent a quote, change or price history for the selected pair.
  */
 @Composable
 private fun WidgetPreview(
@@ -608,29 +611,33 @@ private fun WidgetPreview(
     modifier: Modifier = Modifier,
 ) {
     val blended = WidgetConfig.blend(backgroundArgb, alpha)
-    val live = data?.takeIf { it.hasData && it.marketKey == key }
+    val live = data?.takeIf { it.hasData && it.marketKey == key }?.copy(showSparkline = showSparkline)
+    val scheme = WidgetPalette.of(blended)
+    val resources = LocalResources.current
     val sample = PreviewData(
         monogram = key?.exchange?.monogram,
-        pair = live?.pair ?: key?.pair ?: stringResource(R.string.widget_config_preview_pair),
-        price = live?.price ?: SAMPLE_PRICE,
-        change = live?.change ?: SAMPLE_CHANGE,
+        pair = live?.pair ?: key?.fallbackLabel ?: stringResource(R.string.widget_config_preview_pair),
+        chartTitle = live?.chartTitle,
+        sparkColor = Color(live?.sparkColor(scheme) ?: scheme.secondary),
+        price = live?.price ?: PriceFormat.NO_VALUE,
+        change = live?.change ?: PriceFormat.NO_VALUE,
         up = live?.changeUp ?: true,
-        updated = listOfNotNull(
-            live?.marketContext?.takeIf(String::isNotBlank),
-            stringResource(
-                R.string.widget_updated_at,
-                live?.updatedLabel?.takeIf { it.isNotEmpty() } ?: SAMPLE_TIME,
-            ),
-        ).joinToString(" · "),
-        points = live?.spark?.takeIf { it.size >= 2 }?.toFloatArray() ?: SAMPLE_SPARK,
-        showSparkline = showSparkline,
+        knownChange = live?.hasChange == true,
+        updated = live?.detailLine { resources.getString(R.string.widget_updated_at, it) }.orEmpty(),
+        points = live?.spark?.toFloatArray() ?: floatArrayOf(),
+        showSparkline = live?.hasSparkline == true,
         fill = Color(blended),
         // The contrast-aware foreground the widget itself will draw with, so the sheet shows the
         // black-on-yellow the home screen is about to get instead of the white it never gets.
-        scheme = WidgetPalette.of(blended),
+        scheme = scheme,
     )
     Column(modifier) {
-        Text(stringResource(R.string.widget_config_preview), style = TWType.sectionHeader)
+        val title = when {
+            live == null -> R.string.widget_config_preview_missing
+            showSparkline && !sample.showSparkline -> R.string.widget_config_preview_history
+            else -> R.string.widget_config_preview
+        }
+        Text(stringResource(title), style = TWType.sectionHeader)
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PreviewWidget(
@@ -653,9 +660,12 @@ private fun WidgetPreview(
 private class PreviewData(
     val monogram: String?,
     val pair: String,
+    val chartTitle: String?,
+    val sparkColor: Color,
     val price: String,
     val change: String,
     val up: Boolean,
+    val knownChange: Boolean,
     val updated: String,
     val points: FloatArray,
     val showSparkline: Boolean,
@@ -665,7 +675,7 @@ private class PreviewData(
     val primary = Color(scheme.primary)
     val tertiary = Color(scheme.tertiary)
     val badge = Color(scheme.badge)
-    val trend = Color(if (up) scheme.up else scheme.down)
+    val trend = if (!knownChange) primary else Color(if (up) scheme.up else scheme.down)
 }
 
 /**
@@ -714,7 +724,7 @@ private fun PreviewWidget(
     val plan = widgetPlan(
         innerWidthDp = slotWidthDp - 2 * padH,
         innerHeightDp = slotHeightDp - 2 * padV,
-        pair = data.pair,
+        pair = data.chartTitle ?: data.pair,
         price = data.price,
         change = data.change,
         hasBadge = data.monogram != null,
@@ -731,7 +741,7 @@ private fun PreviewWidget(
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = data.pair,
+                    text = if (plan.hasBand) data.chartTitle ?: data.pair else data.pair,
                     style = previewPair(plan.pairSp, data.primary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -743,7 +753,7 @@ private fun PreviewWidget(
             }
             if (plan.hasBand) {
                 Spacer(Modifier.height(plan.bandGapDp.dp))
-                PreviewSparkline(data.points, data.trend, Modifier.fillMaxWidth().weight(1f))
+                PreviewSparkline(data.points, data.sparkColor, Modifier.fillMaxWidth().weight(1f))
                 Spacer(Modifier.height(plan.bandGapDp.dp))
             } else {
                 Spacer(Modifier.weight(1f))
@@ -768,8 +778,8 @@ private fun PreviewWidget(
 }
 
 /**
- * The 24 h shape in the preview — the pair's cached closes once they are known, the synthetic
- * sample before that — drawn through the same [SparklinePath] maths the widget bitmap uses, at the
+ * The 24 h shape in the preview uses only the pair's cached observations.
+ * It is drawn through the same [SparklinePath] maths the widget bitmap uses, at the
  * same [sparkStrokePx] stroke and in the same [WidgetPalette] colour.
  */
 @Composable
@@ -929,6 +939,7 @@ private fun WidgetMarketFilterRow(
                 listOf(
                     InstrumentKind.SPOT to stringResource(R.string.widget_kind_spot),
                     InstrumentKind.PERPETUAL to stringResource(R.string.widget_kind_perpetual),
+                    InstrumentKind.INDEX to stringResource(R.string.widget_kind_index),
                     InstrumentKind.OUTCOME to stringResource(R.string.widget_kind_outcome),
                 ),
             selected = kind,
@@ -1012,6 +1023,7 @@ private fun widgetKindResource(kind: InstrumentKind?): Int = when (kind) {
     null -> R.string.widget_kind_all
     InstrumentKind.SPOT -> R.string.widget_kind_spot
     InstrumentKind.PERPETUAL -> R.string.widget_kind_perpetual
+    InstrumentKind.INDEX -> R.string.widget_kind_index
     InstrumentKind.OUTCOME -> R.string.widget_kind_outcome
 }
 
@@ -1129,6 +1141,7 @@ private fun ResultsPane(
 
 @Composable
 private fun AppearancePane(
+    daily: Boolean,
     backgroundArgb: Long,
     onBackgroundChange: (Long) -> Unit,
     alpha: Float,
@@ -1195,7 +1208,8 @@ private fun AppearancePane(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.widget_config_sparkline), style = TWType.row)
-                Text(stringResource(R.string.widget_config_sparkline_note), style = TWType.subtitle)
+                Text(stringResource(if (daily) R.string.widget_config_daily_note else R.string.widget_config_sparkline_note),
+                    style = TWType.subtitle)
             }
             Switch(
                 checked = showSparkline,
@@ -1257,9 +1271,6 @@ private const val LOAD_MORE_ITEM_KEY = "load-more"
 private const val SEARCH_DEBOUNCE_MS = 200L
 private const val SEARCH_PAGE_SIZE = 60
 private const val SEARCH_PREFETCH_THRESHOLD = 8
-private const val SAMPLE_PRICE = "65,609.70"
-private const val SAMPLE_CHANGE = "+6.52%"
-private const val SAMPLE_TIME = "12:34:56"
 
 /** A 2 × 1 slot on a five-column launcher, i.e. the shape the owner actually places. */
 private const val PREVIEW_ROW_W_DP = 168f
@@ -1298,7 +1309,3 @@ private fun previewChange(sp: Float, color: Color) =
 
 private val CHECKER_DARK = Color(0xFF1A1B1B)
 private val CHECKER_LIGHT = Color(0xFF242525)
-private val SAMPLE_SPARK = floatArrayOf(
-    12f, 13f, 12.4f, 14f, 15.2f, 14.6f, 16f, 15.4f, 17f, 18.2f,
-    17.4f, 18.8f, 20f, 19.2f, 21f, 20.4f, 22f, 23.4f, 22.6f, 24f,
-)

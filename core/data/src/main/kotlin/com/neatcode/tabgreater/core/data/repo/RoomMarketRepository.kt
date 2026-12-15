@@ -7,6 +7,7 @@ import com.neatcode.tabgreater.core.exchange.ExchangeRegistry
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -124,10 +125,19 @@ class RoomMarketRepository(
         exchange: ExchangeId?,
     ): List<Market> {
         if (limit <= 0 || offset < 0) return emptyList()
-        val compact = normaliseSearchQuery(query)
+        val perpetualBase = perpetualSearchBase(query)
+        if (perpetualBase != null && instrumentKind != null && instrumentKind != InstrumentKind.PERPETUAL) {
+            return emptyList()
+        }
+        // A trailing contract suffix completes the symbol. The pair branch also matches
+        // native symbols, so BTC PERP and BTCUSDT.P cannot pull in BTCDOM or 1000BTC.
+        val raw = if (perpetualBase != null && '/' !in perpetualBase) "$perpetualBase/" else perpetualBase ?: query
+        // A literal dominance suffix is significant. BTC.D must not broaden to BTCD*, BTC/DAI etc.
+        val dominance = MarketIndex.entries.any { it.dominance && it.symbol.equals(raw.trim(), ignoreCase = true) }
+        val compact = if (dominance) "" else normaliseSearchQuery(raw)
         val parsed = parseSearchQuery(compact)
-        val searchText = normaliseSearchText(query)
-        val pairDisplayPrefix = normalisePairDisplayPrefix(query).orEmpty()
+        val searchText = normaliseSearchText(raw)
+        val pairDisplayPrefix = normalisePairDisplayPrefix(raw).orEmpty()
         val supportedIds = registry.supported.map { it.id }
         val searchExchangeIds = when {
             exchange == null -> supportedIds
@@ -144,7 +154,7 @@ class RoomMarketRepository(
             hasSlash = parsed.quote != null,
             exactBase = pairDisplayPrefix.substringBefore('/'),
             quotePrefix = pairDisplayPrefix.substringAfter('/', ""),
-            instrumentKind = instrumentKind?.id,
+            instrumentKind = if (perpetualBase != null) InstrumentKind.PERPETUAL.id else instrumentKind?.id,
             exchange = exchange?.id,
             exchanges = searchExchangeIds,
             limit = limit,

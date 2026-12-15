@@ -42,6 +42,7 @@ object TGColors {
     const val CHART_AXIS_TEXT = 0xFFB0B0B0L
     const val CHART_LEGEND = 0xFFA8ABB2L
     const val CHART_LAST_PRICE_TAG = 0xFF73A973L
+    val DRAWING_PALETTE = listOf(0xFF5BB8F0L, CANDLE_UP, CANDLE_DOWN, WARNING, 0xFFA58CF0L, CHART_AXIS_TEXT)
 
     /**
      * Ticker stripe colours offered by the long-press "Colour" action: eight hues that stay
@@ -76,6 +77,7 @@ object TGLightColors {
     const val WARNING = 0xFF795300L
     const val SCRIM = TGColors.SCRIM
     const val ACCENT_FILL = TGColors.ACCENT
+    val DRAWING_PALETTE = listOf(0xFF225E86L, UP, DOWN, WARNING, 0xFF473D93L, TEXT_SECONDARY)
 }
 
 /** Geometry tokens (dp), reference frame 360 dp. */

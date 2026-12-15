@@ -125,6 +125,57 @@ class LiveMarketRecoveryTest {
         assertEquals(PriceFreshness.MISSING, repo.currentState(other)!!.freshness)
     }
 
+    @Test fun `slow initial load is bounded per missing key and does not mask cached prices`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val adapter = Adapter().apply {
+            response = { gate.await(); listOf(price(20.0), Ticker(other, 25.0, timestamp = 150L)) }
+        }
+        val dao = Dao()
+        dao.upsert(Ticker(other, 19.0, timestamp = 100L).toSnapshotEntity())
+        val repo = repo(dao, adapter)
+        var states = emptyMap<MarketKey, MarketState>()
+        val observer = backgroundScope.launch { repo.observeMarketState(setOf(key, other)).collect { states = it } }
+        runCurrent()
+        advanceTimeBy(16_000)
+        runCurrent()
+        assertTrue(states.getValue(key).loadingFirstPrice)
+        assertEquals(PriceFreshness.MISSING, states.getValue(key).freshness)
+        assertEquals(PriceFreshness.CACHED, states.getValue(other).freshness)
+        assertFalse(states.getValue(other).loadingFirstPrice)
+        advanceTimeBy(14_000)
+        runCurrent()
+        assertFalse(states.getValue(key).loadingFirstPrice)
+        assertEquals(1, adapter.calls)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(states.values.all { it.freshness == PriceFreshness.CURRENT && !it.loadingFirstPrice })
+        observer.cancelAndJoin()
+    }
+
+    @Test fun `websocket or failure ends first load even before a slow batch is persisted`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val adapter = Adapter().apply {
+            response = { gate.await(); throw IllegalStateException("temporary") }
+        }
+        val repo = repo(Dao(), adapter)
+        var states = emptyMap<MarketKey, MarketState>()
+        val observer = backgroundScope.launch { repo.observeMarketState(setOf(key, other)).collect { states = it } }
+        runCurrent()
+        advanceTimeBy(600)
+        runCurrent()
+        assertTrue(states.values.all { it.loadingFirstPrice })
+        adapter.stream.emit(price(11.0))
+        runCurrent()
+        assertFalse(states.getValue(key).loadingFirstPrice)
+        assertTrue(states.getValue(other).loadingFirstPrice)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(ExchangeFailureKind.TRANSIENT, states.getValue(other).failure)
+        assertFalse(states.getValue(other).loadingFirstPrice)
+        assertEquals(PriceFreshness.CURRENT, states.getValue(key).freshness)
+        observer.cancelAndJoin()
+    }
+
     @Test fun `cancelled request retries at cooldown while observed and confirms only actual response`() = runTest {
         val adapter = Adapter()
         val gate = CompletableDeferred<Unit>()

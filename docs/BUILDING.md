@@ -27,8 +27,8 @@ Two product flavours share the same code and package name and differ only in wha
 | Module | Contents |
 |---|---|
 | `:core:model` | pure Kotlin: `MarketKey` (`exchange:BASE/QUOTE`), `Market` with its `AssetClass` (crypto or tokenized stock), `Ticker`, `Candle`, watchlist types, design tokens, number formatting, backup codec |
-| `:core:exchange` | pure Kotlin: `ExchangeAdapter` + Binance / Gate.io / Hyperliquid / Kraken / KuCoin / MEXC adapters, WebSocket plumbing, rate limiting, candle aggregation |
-| `:core:data` | Room (watchlists, markets, candle cache, ticker snapshots) and DataStore settings |
+| `:core:exchange` | `ExchangeAdapter`, REST and WebSocket adapters for six exchanges, public history archives, rate limiting and candle aggregation |
+| `:core:data` | Room (watchlists, markets, candle cache, ticker snapshots), DataStore, shared CoinGecko ranking and local index readings |
 | `:core:live` | live market data (WebSocket fan-in), the widget refresh service and its alarms |
 | `:feature:chart` | the KLineChart WebView bridge |
 | `:widget` | Glance home-screen widget + configuration activity |

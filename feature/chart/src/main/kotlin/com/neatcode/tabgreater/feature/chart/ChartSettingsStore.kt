@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.neatcode.tabgreater.core.model.Timeframe
 import kotlinx.coroutines.flow.Flow
@@ -29,11 +30,14 @@ interface ChartPreferences {
     suspend fun setCandleType(type: CandleType)
     suspend fun setLogScale(enabled: Boolean)
 
-    /** Entries outside [IndicatorCatalogue] are dropped before the list is written. */
-    suspend fun setIndicators(indicators: List<IndicatorSpec>)
+    /** Toggle in a single transaction so rapid taps cannot overwrite previous selections. */
+    suspend fun toggleIndicator(spec: IndicatorSpec)
 
     suspend fun setMagnetMode(mode: MagnetMode)
     suspend fun setDrawingsVisible(visible: Boolean)
+    suspend fun setPrecisionDrawing(enabled: Boolean)
+    suspend fun toggleFavorite(name: String)
+    suspend fun setLastTool(name: String)
 }
 
 /**
@@ -43,9 +47,21 @@ interface ChartPreferences {
  * Every setter persists immediately; the screen applies the change through the `tg.*` API in the
  * same frame, so the WebView never waits for the write.
  */
-class ChartSettingsStore(private val context: Context) : ChartPreferences {
+class ChartSettingsStore internal constructor(
+    private val store: DataStore<Preferences>,
+    private val indices: Boolean,
+) : ChartPreferences {
+    constructor(context: Context, indices: Boolean = false) : this(context.chartSettingsDataStore, indices)
 
-    private val store: DataStore<Preferences> get() = context.chartSettingsDataStore
+    // Share drawing preferences, but never let a sampled series change a trading pair's setup.
+    private val prefix = if (indices) "indices_" else ""
+    private val timeframeKey = stringPreferencesKey(prefix + "timeframe")
+    private val candleKey = stringPreferencesKey(prefix + "candle_type")
+    private val scaleKey = booleanPreferencesKey(prefix + "log_scale")
+    private val indicatorsKey = stringPreferencesKey(prefix + "indicators")
+
+    private fun indicators(prefs: Preferences) =
+        ChartSettingsCodec.decodeIndicators(prefs[indicatorsKey]).filterNot { indices && it.requiresTrades }
 
     /** A corrupt/unreadable preferences file degrades to defaults instead of failing every open. */
     private val data: Flow<Preferences> = store.data.catch { e ->
@@ -54,31 +70,38 @@ class ChartSettingsStore(private val context: Context) : ChartPreferences {
 
     override val settings: Flow<ChartSettings> = data.map { prefs ->
         ChartSettings(
-            timeframe = prefs[Keys.TIMEFRAME]?.let { id -> Timeframe.entries.firstOrNull { it.id == id } }
-                ?: ChartSettings.DEFAULT.timeframe,
-            candleType = CandleType.fromNameOrDefault(prefs[Keys.CANDLE_TYPE]),
-            logScale = prefs[Keys.LOG_SCALE] ?: ChartSettings.DEFAULT.logScale,
-            indicators = ChartSettingsCodec.decodeIndicators(prefs[Keys.INDICATORS]),
+            timeframe = prefs[timeframeKey]?.let { id -> Timeframe.entries.firstOrNull { it.id == id } }
+                ?: if (indices) Timeframe.D1 else ChartSettings.DEFAULT.timeframe,
+            candleType = CandleType.fromNameOrDefault(prefs[candleKey]),
+            logScale = prefs[scaleKey] ?: ChartSettings.DEFAULT.logScale,
+            indicators = indicators(prefs),
             magnetMode = MagnetMode.fromNameOrDefault(prefs[Keys.MAGNET_MODE]),
             drawingsVisible = prefs[Keys.DRAWINGS_VISIBLE] ?: ChartSettings.DEFAULT.drawingsVisible,
+            precisionDrawing = prefs[Keys.PRECISION] ?: true,
+            favoriteTools = prefs[Keys.FAVORITES].orEmpty().filterTo(mutableSetOf()) { DrawingCatalogue.find(it)?.offered == true },
+            lastTool = prefs[Keys.LAST_TOOL]?.takeIf { DrawingCatalogue.find(it)?.offered == true } ?: "segment",
         )
     }.distinctUntilChanged()
 
     override suspend fun setTimeframe(timeframe: Timeframe) {
-        store.edit { it[Keys.TIMEFRAME] = timeframe.id }
+        store.edit { it[timeframeKey] = timeframe.id }
     }
 
     override suspend fun setCandleType(type: CandleType) {
-        store.edit { it[Keys.CANDLE_TYPE] = type.name }
+        store.edit { it[candleKey] = type.name }
     }
 
     override suspend fun setLogScale(enabled: Boolean) {
-        store.edit { it[Keys.LOG_SCALE] = enabled }
+        store.edit { it[scaleKey] = enabled }
     }
 
-    override suspend fun setIndicators(indicators: List<IndicatorSpec>) {
-        val sanitized = IndicatorCatalogue.sanitize(indicators)
-        store.edit { it[Keys.INDICATORS] = ChartSettingsCodec.encodeIndicators(sanitized) }
+    override suspend fun toggleIndicator(spec: IndicatorSpec) {
+        if (indices && spec.requiresTrades) return
+        store.edit { prefs ->
+            val saved = indicators(prefs)
+            val next = if (spec in saved) saved - spec else saved + spec
+            prefs[indicatorsKey] = ChartSettingsCodec.encodeIndicators(IndicatorCatalogue.sanitize(next))
+        }
     }
 
     override suspend fun setMagnetMode(mode: MagnetMode) {
@@ -89,11 +112,26 @@ class ChartSettingsStore(private val context: Context) : ChartPreferences {
         store.edit { it[Keys.DRAWINGS_VISIBLE] = visible }
     }
 
+    override suspend fun setPrecisionDrawing(enabled: Boolean) {
+        store.edit { it[Keys.PRECISION] = enabled }
+    }
+
+    override suspend fun toggleFavorite(name: String) {
+        if (DrawingCatalogue.find(name)?.offered != true) return
+        store.edit {
+            val saved = it[Keys.FAVORITES].orEmpty()
+            it[Keys.FAVORITES] = if (name in saved) saved - name else saved + name
+        }
+    }
+
+    override suspend fun setLastTool(name: String) {
+        if (DrawingCatalogue.find(name)?.offered == true) store.edit { it[Keys.LAST_TOOL] = name }
+    }
+
     private object Keys {
-        val TIMEFRAME = stringPreferencesKey("timeframe")
-        val CANDLE_TYPE = stringPreferencesKey("candle_type")
-        val LOG_SCALE = booleanPreferencesKey("log_scale")
-        val INDICATORS = stringPreferencesKey("indicators")
+        val PRECISION = booleanPreferencesKey("precision_drawing")
+        val FAVORITES = stringSetPreferencesKey("favorite_tools")
+        val LAST_TOOL = stringPreferencesKey("last_drawing_tool")
         val MAGNET_MODE = stringPreferencesKey("magnet_mode")
         val DRAWINGS_VISIBLE = booleanPreferencesKey("drawings_visible")
     }

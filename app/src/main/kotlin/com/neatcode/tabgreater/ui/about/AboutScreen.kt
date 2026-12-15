@@ -155,7 +155,7 @@ private val THIRD_PARTY = listOf(
     "KLineChart 10.0.3 — Apache-2.0 — github.com/klinecharts/KLineChart",
     "KLineChart Pro overlay templates — Apache-2.0 — github.com/klinecharts/pro",
     "Righteous font by Astigmatic — SIL Open Font License 1.1 — fonts.google.com/specimen/Righteous",
-    "Popular pairs list — Powered by CoinGecko — coingecko.com",
+    "Popular pairs and market indices — Powered by CoinGecko — coingecko.com",
     "Kotlin, kotlinx.coroutines, kotlinx.serialization — Apache-2.0 — kotlinlang.org",
     "AndroidX: Jetpack Compose, Material 3, Material Icons, Navigation, Room, DataStore, WorkManager, Glance, WebKit, Core SplashScreen — Apache-2.0 — developer.android.com/jetpack",
     "OkHttp — Apache-2.0 — square.github.io/okhttp",

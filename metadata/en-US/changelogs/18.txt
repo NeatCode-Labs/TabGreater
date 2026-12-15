@@ -1,0 +1,6 @@
+Binance USDT perpetuals, eight daily indices and new drawing controls.
+• Follow Last, Mark and Index prices, funding and open interest.
+• Track BTC.D, TOTAL3 and more. History builds on your device. Weekly and monthly candles use daily readings.
+• Aim with a precision cursor. Move points and change colour, width or line style as you draw.
+• Jump to a date, browse older exchange data and save or share a chart as a PNG.
+• Search and imported tiles now show when data is loading.

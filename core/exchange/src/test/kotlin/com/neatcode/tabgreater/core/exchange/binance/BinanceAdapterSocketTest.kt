@@ -124,8 +124,6 @@ class BinanceAdapterSocketTest {
             val socket = awaitServerSocket()
             awaitServerMessage()
 
-            // A quote before the first miniTicker has no price to attach to and is dropped.
-            socket.send(bookFrame(bid = "65609.60", ask = "65609.80"))
             socket.send(MINI_TICKER_FRAME)
             val first = awaitItem()
             assertEquals(65609.70, first.last, 1e-9)
@@ -148,6 +146,23 @@ class BinanceAdapterSocketTest {
             assertEquals(65609.60, carried.bid!!, 1e-9)
             assertEquals(65609.80, carried.ask!!, 1e-9)
 
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `a book preceding the first price enriches that price without emitting a fake trade`() = runBlocking {
+        adapter.watchTickers(listOf(BTC_EUR)).test(timeout = TIMEOUT) {
+            val socket = awaitServerSocket()
+            awaitServerMessage()
+            socket.send(bookFrame(bid = "65609.40", ask = "65609.80"))
+            socket.send(bookFrame(bid = "65609.60", ask = "65609.90"))
+            socket.send(MINI_TICKER_FRAME)
+            val first = awaitItem()
+            assertTrue(first.confirmsPrice)
+            assertEquals(65609.70, first.last, 1e-9)
+            assertEquals(65609.60, first.bid!!, 1e-9)
+            assertEquals(65609.90, first.ask!!, 1e-9)
             cancelAndIgnoreRemainingEvents()
         }
     }

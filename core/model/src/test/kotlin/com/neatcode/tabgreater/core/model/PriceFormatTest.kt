@@ -19,6 +19,17 @@ class PriceFormatTest {
     }
 
     @Test
+    fun `unknown tick size preserves observed digits including scientific notation`() {
+        assertEquals(2, PriceFormat.fallbackPrecision(null))
+        assertEquals(2, PriceFormat.fallbackPrecision(Double.NaN))
+        assertEquals(2, PriceFormat.fallbackPrecision(300.0))
+        assertEquals(3, PriceFormat.fallbackPrecision(1.261))
+        assertEquals(8, PriceFormat.fallbackPrecision(0.00005311))
+        assertEquals(10, PriceFormat.fallbackPrecision(4.5e-9))
+        assertEquals(PriceFormat.MAX_PRECISION, PriceFormat.fallbackPrecision(1.23456789012345))
+    }
+
+    @Test
     fun `groups every three digits`() {
         assertEquals("0.00", PriceFormat.formatPrice(0.0, 2))
         assertEquals("999", PriceFormat.formatPrice(999.0, 0))

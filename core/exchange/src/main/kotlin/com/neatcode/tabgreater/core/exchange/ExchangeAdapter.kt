@@ -35,6 +35,15 @@ interface ExchangeAdapter {
      */
     suspend fun fetchOHLCV(market: Market, timeframe: Timeframe, endTime: Long? = null, limit: Int): List<Candle>
 
+    /** Chart-only paging. Sparks and live updates must never start a historical archive download. */
+    suspend fun fetchChartPage(market: Market, timeframe: Timeframe, endTime: Long?, limit: Int): CandlePage =
+        CandlePage(fetchOHLCV(market, timeframe, endTime, limit))
+
+    /** Open an intraday chart ending on a particular UTC date, including days in the live window. */
+    suspend fun fetchChartWindow(
+        market: Market, timeframe: Timeframe, before: Long, limit: Int, download: ChartDownload? = null,
+    ): CandlePage = fetchChartPage(market, timeframe, before, limit)
+
     /**
      * Live ticker updates for the given markets. Cold flow: subscribing opens/reuses the
      * exchange WebSocket (or a polling loop for MEXC); cancelling releases the subscription.
@@ -47,6 +56,20 @@ interface ExchangeAdapter {
     /** Timeframes the exchange serves natively; others are aggregated client-side. */
     val nativeTimeframes: Set<Timeframe>
 }
+
+/** Only a user-initiated visit to a date may authorize a large download. */
+interface ChartDownload {
+    suspend fun confirm(networkBytes: Int, cacheBytes: Int): Boolean
+    fun progress(received: Int, total: Int)
+}
+
+/** A provider may know a hard boundary even when its last page is full. */
+data class CandlePage(
+    val candles: List<Candle>,
+    val canLoadOlder: Boolean = true,
+    /** Exclusive upper bound of a separate archive if a gap prevents prepending it. */
+    val earlierEnd: Long? = null,
+)
 
 data class MarketSnapshot(val markets: List<Market>, val isComplete: Boolean = true)
 

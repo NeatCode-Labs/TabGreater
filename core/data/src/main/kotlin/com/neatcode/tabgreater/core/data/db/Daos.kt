@@ -218,6 +218,9 @@ interface MarketDao {
             )
           )
         ORDER BY CASE
+                   WHEN :searchText != '' AND (upper(display_name) = upper(:searchText)
+                     OR upper(native_symbol) = upper(:searchText)
+                     OR (base || '/' || quote) = upper(:searchText)) THEN -1
                    WHEN underlying = :compactPrefix THEN 0
                    WHEN base = :compactPrefix THEN 1
                    ELSE 2

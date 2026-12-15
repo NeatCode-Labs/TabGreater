@@ -2,6 +2,8 @@ package com.neatcode.tabgreater.ui.chart
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -9,9 +11,14 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.PixelCopy
+import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import com.neatcode.tabgreater.R
@@ -32,7 +39,7 @@ import kotlin.coroutines.resumeWithException
 /**
  * "Share chart" — the leftmost toolbar action: a screenshot of the chart (statistics
  * grid and canvas; the app bar row with its back arrow and ★ stays out) with a small branded
- * footer, handed to the system share sheet.
+ * footer. Share and Save use the same rendered PNG.
  *
  * The pixels come from [PixelCopy] on the activity window, which is the only capture that
  * includes the hardware-composited WebView; `View.draw` would leave the canvas black. The PNG is
@@ -52,7 +59,7 @@ internal object ChartShare {
     private const val FOOTER_PADDING_DP = 12f
     /** Multiplied by density only — a picture does not follow the viewer's font scale. */
     private const val FOOTER_TEXT_DP = 11f
-    private const val MIME = "image/png"
+    const val MIME = "image/png"
     private const val AUTHORITY_SUFFIX = ".fileprovider"
 
     private val fileStamp: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
@@ -60,17 +67,16 @@ internal object ChartShare {
 
     /**
      * `TabGreater_KRAKEN_BTC-EUR_1D_20260823-155230.png` — no `/` or `:` (illegal in a file name), and
-     * down to the second; the screen allows one capture at a time, so two shares can only collide
-     * when they are started within the same second, in which case the newer picture wins.
+     * down to the second. The image writer handles captures during the same second.
      */
     fun fileName(key: MarketKey, timeframe: Timeframe, now: Long, zone: ZoneId): String {
         val stamp = fileStamp.format(Instant.ofEpochMilli(now).atZone(zone))
-        val pair = key.pair.replace('/', '-')
+        val pair = key.fallbackLabel.map { if (it in "/\\:*?\"<>|" || it.isISOControl()) '-' else it }.joinToString("")
         return "TabGreater_${key.exchange.displayName.uppercase(Locale.ROOT)}_${pair}_${timeframe.label}_$stamp.png"
     }
 
     /** The footer's right-hand text: `KRAKEN · BTC/EUR · 1D · 2026-08-23 15:52`. */
-    fun footerText(key: MarketKey, timeframe: Timeframe, now: Long, zone: ZoneId, marketLabel: String = key.pair): String {
+    fun footerText(key: MarketKey, timeframe: Timeframe, now: Long, zone: ZoneId, marketLabel: String = key.fallbackLabel): String {
         val stamp = footerStamp.format(Instant.ofEpochMilli(now).atZone(zone))
         return "${key.exchange.displayName.uppercase(Locale.ROOT)} · $marketLabel · ${timeframe.label} · $stamp"
     }
@@ -88,12 +94,12 @@ internal object ChartShare {
     }
 
     /**
-     * Captures [bounds] (window pixel coordinates) of [activity]'s window, brands it, writes the PNG
-     * and opens the share sheet. Runs on the caller's dispatcher; the compress happens on IO.
+     * Render before opening the system chooser. In particular, a document picker may pause the
+     * chart or even recreate the activity, so its result must never trigger a second capture.
      *
      * @throws IOException when the copy or the write fails — the caller turns it into a snackbar.
      */
-    suspend fun share(
+    suspend fun prepare(
         activity: Activity,
         bounds: Rect,
         key: MarketKey,
@@ -102,36 +108,100 @@ internal object ChartShare {
         footerTextColor: Int,
         now: Long = System.currentTimeMillis(),
         zone: ZoneId = ZoneId.systemDefault(),
-        marketLabel: String = key.pair,
-    ) {
+        marketLabel: String = key.fallbackLabel,
+        fullscreenIndexThrough: Long? = null,
+    ): File {
         require(bounds.width() > 0 && bounds.height() > 0) { "empty capture bounds $bounds" }
         val raw = capture(activity, bounds)
         val density = activity.resources.displayMetrics.density
+        // Fullscreen has no summary row. Keep the date of the last plotted sample and
+        // the source in the footer without resizing the chart for the capture.
         val appName = activity.getString(R.string.app_name)
-        val footer = footerText(key, timeframe, now, zone, marketLabel)
+        val left = if (fullscreenIndexThrough == null) appName else "$appName · ${activity.getString(R.string.index_source)}"
+        val footer = if (fullscreenIndexThrough == null) {
+            footerText(key, timeframe, now, zone, marketLabel)
+        } else {
+            val date = historyDate.format(Instant.ofEpochMilli(fullscreenIndexThrough))
+            "$marketLabel · ${timeframe.label} · ${activity.getString(R.string.index_through, date)}"
+        }
         val dir = File(activity.cacheDir, DIR)
         val name = fileName(key, timeframe, now, zone)
         // Everything after the copy — compositing two full-screen bitmaps and the PNG encode —
         // is off the main thread; only the copy itself needs the UI looper.
-        val file = withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             val branded = try {
-                brand(raw, density, appName, footer, footerBackground, footerTextColor)
+                brand(raw, density, left, footer, footerBackground, footerTextColor)
             } finally {
                 raw.recycle()
             }
             try {
                 dir.mkdirs()
-                File(dir, name).also { target ->
+                val target = newImageFile(dir, name)
+                try {
                     target.outputStream().use { out ->
                         if (!branded.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("PNG encode failed")
                     }
+                } catch (e: Exception) {
+                    target.delete()
+                    throw e
                 }
+                prune(dir)
+                target
             } finally {
                 branded.recycle()
             }
         }
-        withContext(Dispatchers.IO) { prune(dir) }
-        activity.startActivity(shareIntent(activity, file))
+    }
+
+    /** A second export must not change a PNG still being read via a shared URI. */
+    internal fun newImageFile(dir: File, name: String): File {
+        var target = File(dir, name)
+        var suffix = 1
+        while (!target.createNewFile()) {
+            target = File(dir, "${name.removeSuffix(".png")} (${suffix++}).png")
+        }
+        return target
+    }
+
+    fun galleryFolder(context: Context): String =
+        "${Environment.DIRECTORY_PICTURES}/${context.getString(R.string.app_name)}"
+
+    /** Publish only after a successful write. Failure removes only the new pending row. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    suspend fun saveToGallery(context: Context, file: File): Uri = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val images = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+            put(MediaStore.Images.Media.MIME_TYPE, MIME)
+            put(MediaStore.Images.Media.RELATIVE_PATH, galleryFolder(context))
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(images, values) ?: throw IOException("Could not create image")
+        try {
+            copyImage(resolver, file, uri)
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            if (resolver.update(uri, values, null, null) != 1) throw IOException("Could not publish image")
+            uri
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }.exceptionOrNull()?.let { e.addSuppressed(it) }
+            throw e
+        }
+    }
+
+    /** On Android 8 and 9 the user grants access to one new document through the picker. */
+    suspend fun saveToDocument(context: Context, name: String, uri: Uri) = withContext(Dispatchers.IO) {
+        require(name == File(name).name && name.endsWith(".png"))
+        copyImage(context.contentResolver, File(File(context.cacheDir, DIR), name), uri)
+    }
+
+    private fun copyImage(resolver: ContentResolver, file: File, uri: Uri) {
+        require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+        file.inputStream().use { input ->
+            resolver.openOutputStream(uri)?.use { output -> input.copyTo(output) }
+                ?: throw IOException("Could not open image")
+        }
     }
 
     private suspend fun capture(activity: Activity, bounds: Rect): Bitmap {
@@ -193,7 +263,7 @@ internal object ChartShare {
         return out
     }
 
-    private fun shareIntent(context: Context, file: File): Intent {
+    fun shareIntent(context: Context, file: File): Intent {
         val uri = FileProvider.getUriForFile(context, authority(context.packageName), file)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = MIME

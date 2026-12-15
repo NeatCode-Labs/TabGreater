@@ -1,6 +1,7 @@
 package com.neatcode.tabgreater.widget
 
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.PriceFormat
@@ -10,6 +11,7 @@ import kotlinx.serialization.Serializable
 import java.text.DateFormat
 import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
@@ -18,7 +20,7 @@ import java.util.Locale
  * JSON, so `provideGlance` is a pure read: the widget host can re-inflate instantly and the
  * rendering never touches Room or the network.
  *
- * The 24 h sparkline travels as its (already downsampled, <= 96) closes rather than as a bitmap:
+ * The sparkline (24 h for pairs, up to 30 days for daily indices) travels as its (already downsampled, <= 96) closes rather than as a bitmap:
  * the pixel size is only known inside the composition, and points survive process death while an
  * in-memory bitmap does not. The points are kept even when [showSparkline] is off — they are
  * also the data behind the 24 h change on exchanges whose REST ticker carries none (Kraken), and
@@ -51,6 +53,32 @@ data class WidgetRenderModel(
     /** The market this widget is bound to, or `null` if the stored key no longer parses. */
     val marketKey: MarketKey? get() = MarketKey.parseOrNull(key)
 
+    private val isIndex: Boolean get() = marketKey?.let(MarketIndex::from) != null
+
+    /** Older widgets can still have a pair of daily closes saved by an earlier build. */
+    internal val hasSparkline: Boolean
+        get() = showSparkline && if (isIndex) MarketIndex.chartDays(spark.size) != null else spark.size >= 2
+
+    /** The header stays visible even on short widgets that omit the freshness line. */
+    internal val chartTitle: String
+        get() = if (isIndex && hasSparkline) "$pair · ${MarketIndex.chartDays(spark.size)}D chart" else pair
+
+    internal fun sparkColor(scheme: WidgetScheme): Int = when {
+        isIndex || !hasChange -> scheme.secondary
+        changeUp -> scheme.up
+        else -> scheme.down
+    }
+
+    internal fun detailLine(updated: (String) -> String): String {
+        if (isIndex) {
+            return listOf("Daily", updatedLabel).filter(String::isNotBlank).joinToString(" · ")
+        }
+        return listOfNotNull(
+            contextForDisplay().takeIf(String::isNotBlank),
+            updatedLabel.takeIf(String::isNotBlank)?.let(updated),
+        ).joinToString(" · ")
+    }
+
     /** An older cached widget put a category immediately before the instrument type. */
     internal fun contextForDisplay(): String {
         val first = marketContext.substringBefore(" · ")
@@ -63,7 +91,7 @@ data class WidgetRenderModel(
 
 /** Outcome sides lead so a long question cannot hide the only distinction in a widget/result row. */
 internal fun Market.compactDisplayLabel(): String {
-    val label = displayName?.takeIf(String::isNotBlank) ?: key.pair
+    val label = displayName?.takeIf(String::isNotBlank) ?: key.fallbackLabel
     if (instrumentKind != InstrumentKind.OUTCOME && outcomeSide.isNullOrBlank()) return label
     val side = outcomeSide?.takeIf(String::isNotBlank) ?: return label
     val prompt = label.removePrefix("$side · ").removeSuffix(" · $side").takeIf(String::isNotBlank) ?: label
@@ -102,6 +130,7 @@ private fun Market.compactWidgetLabel(): String = compactDisplayLabel().substrin
  * signed percentage, staleness — are unit tested on the JVM.
  */
 internal object WidgetModelFactory {
+    private val dailyTime = DateTimeFormatter.ofPattern("dd MMM HH:mm", Locale.US)
 
     /** Older than this and the price is drawn dimmed: the live layer has clearly lost the market. */
     const val STALE_AFTER_MS: Long = 10L * 60 * 1000
@@ -120,27 +149,31 @@ internal object WidgetModelFactory {
         historyAnchor: Double? = spark.firstOrNull()?.toDouble(),
         market: Market? = null,
     ): WidgetRenderModel {
-        val changePct = ticker?.let { it.changePct24h ?: derivedChangePct(it) ?: windowChangePct(it, historyAnchor) }
-        val precision = pricePrecision ?: fallbackPrecision(ticker?.last)
-        val displayPair = market?.compactWidgetLabel() ?: config.key.pair
+        val index = MarketIndex.from(config.key)
+        val changePct = if (index != null) ticker?.changePct24h else
+            ticker?.let { it.changePct24h ?: derivedChangePct(it) ?: windowChangePct(it, historyAnchor) }
+        val precision = pricePrecision ?: PriceFormat.fallbackPrecision(ticker?.last)
+        val displayPair = index?.symbol ?: market?.compactWidgetLabel() ?: config.key.fallbackLabel
         val unit = PriceFormat.cardUnit(market?.unit, displayPair)
         val headline = if (unit != null) {
             "$displayPair · $unit"
-        } else if (market?.instrumentKind == InstrumentKind.PERPETUAL && displayPair.length <= 22) {
+        } else if (market?.instrumentKind == InstrumentKind.PERPETUAL && !displayPair.endsWith(".P") && displayPair.length <= 22) {
             "$displayPair · Perp"
         } else {
             displayPair
         }
         return WidgetRenderModel(
             key = config.key.value,
-            exchange = config.key.exchange.displayName.uppercase(),
+            exchange = if (index != null) "DAILY INDEX" else config.key.exchange.displayName.uppercase(),
             pair = headline,
-            price = ticker?.let { shrink(PriceFormat.formatPriceCompact(it.last, precision)) } ?: PriceFormat.NO_VALUE,
+            price = ticker?.let { index?.format(it.last) ?: shrink(PriceFormat.formatPriceCompact(it.last, precision)) } ?: PriceFormat.NO_VALUE,
             change = PriceFormat.formatChangePct(changePct),
             changeUp = (changePct ?: 0.0) >= 0.0,
             hasData = ticker != null,
-            stale = isStale ?: (ticker == null || now - ticker.timestamp > STALE_AFTER_MS),
-            updatedLabel = confirmedAtEpochMs?.let { clockOf(it, zone) }.orEmpty(),
+            stale = if (index != null) ticker == null || now - ticker.timestamp !in 0 until MarketIndex.DAY_MS
+                else isStale ?: (ticker == null || now - ticker.timestamp > STALE_AFTER_MS),
+            updatedLabel = if (index != null) ticker?.let { dailyTime.format(Instant.ofEpochMilli(it.timestamp).atZone(zone)) }.orEmpty()
+                else confirmedAtEpochMs?.let { clockOf(it, zone) }.orEmpty(),
             backgroundArgb = config.blendedArgb,
             showSparkline = config.showSparkline,
             spark = spark,
@@ -193,13 +226,6 @@ internal object WidgetModelFactory {
         if (open <= 0.0 || !open.isFinite()) return null
         return (ticker.last - open) / open * 100.0
     }
-
-    /**
-     * Used only when the instrument list has not been cached yet (a widget configured before the
-     * app ever ran): two decimals above 1, eight below, which is what every exchange uses for
-     * majors and for sub-cent alt coins respectively.
-     */
-    fun fallbackPrecision(last: Double?): Int = if (last == null || last >= 1.0) 2 else 8
 
     private fun subscript(count: Int): String {
         val digits = count.toString()

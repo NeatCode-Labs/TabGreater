@@ -83,6 +83,18 @@ class DrawingCatalogueTest {
     }
 
     @Test
+    fun `live style targets only the escaped draft id and sends all choices together`() {
+        assertEquals(
+            """window.tg&&tg.setDraftStyle("o\"1",{"color":0,"width":1,"dashed":false})""",
+            DrawingAction.DraftStyle("o\"1", DrawingStyle()).toJs(),
+        )
+        assertEquals(
+            """window.tg&&tg.setDraftStyle("o2",{"color":4,"width":3,"dashed":true})""",
+            DrawingAction.DraftStyle("o2", DrawingStyle(4, 3, true)).toJs(),
+        )
+    }
+
+    @Test
     fun `commands become guarded tg calls with JSON-escaped arguments`() {
         assertEquals("window.tg&&tg.startDrawing(\"fibonacciLine\")", DrawingAction.StartTool("fibonacciLine").toJs())
         assertEquals("window.tg&&tg.cancelDrawing()", DrawingAction.Cancel.toJs())

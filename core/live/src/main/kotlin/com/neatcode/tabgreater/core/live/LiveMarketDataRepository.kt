@@ -75,6 +75,9 @@ class LiveMarketDataRepository(
     private val versions = mutableMapOf<MarketKey, Long>()
     private val wsTimes = mutableMapOf<MarketKey, Long>()
     private val restFlights = BatchSingleFlight<MarketKey, RefreshResult>()
+    // A cancelled batch may finish its finally block after the next owner has started.
+    private class FirstRequest(val startedAt: Long)
+    private val firstRequests = MutableStateFlow<Map<MarketKey, FirstRequest>>(emptyMap())
     private val lastAttempt = ConcurrentHashMap<MarketKey, Long>()
     private val retryNotBefore = ConcurrentHashMap<MarketKey, Long>()
 
@@ -99,10 +102,17 @@ class LiveMarketDataRepository(
     }
 
     override fun observeMarketState(keys: Set<MarketKey>): Flow<Map<MarketKey, MarketState>> = combine(
-        observeTickers(keys), accepted,
+        observeTickers(keys), accepted, firstRequests,
         flow { while (true) { emit(elapsed()); delay(STATUS_TICK_MS) } },
-    ) { tickers, states, now ->
-        keys.associateWith { key -> (states[key]?.let { it.copy(ticker = it.ticker ?: tickers[key]) } ?: MarketState(tickers[key])).aged(now) }
+    ) { tickers, states, requests, now ->
+        keys.associateWith { key ->
+            val state = states[key] ?: MarketState()
+            val ticker = state.ticker ?: tickers[key]
+            val pending = requests[key]
+            val loading = ticker == null && state.failure == null && pending != null &&
+                now - pending.startedAt < FIRST_PRICE_LIMIT_MS
+            state.copy(ticker = ticker, loadingFirstPrice = loading).aged(now)
+        }
     }.distinctUntilChanged()
 
     private val live = MutableStateFlow<Map<MarketKey, Ticker>>(emptyMap())
@@ -185,7 +195,10 @@ class LiveMarketDataRepository(
     private suspend fun fetchBatch(exchange: ExchangeId, requested: Set<MarketKey>): RefreshResult {
         val adapter = registry.getOrNull(exchange) ?: return RefreshResult(missing = requested)
         val started = writeLock.withLock { requested.associateWith { versions[it] ?: 0L } }
-        requested.forEach { lastAttempt[it] = elapsed() }
+        val request = FirstRequest(elapsed())
+        requested.forEach { lastAttempt[it] = request.startedAt }
+        val cold = requested.filter { it !in accepted.value }
+        if (cold.isNotEmpty()) firstRequests.update { it + cold.associateWith { request } }
         return try {
             val batch = adapter.fetchTickerBatch(resolveMarkets(exchange, requested))
             val missing = requested - batch.values.keys - batch.failures.keys
@@ -223,6 +236,8 @@ class LiveMarketDataRepository(
                     .forEach { markFailure(it, e.exchangeFailureKind(), e.retryDelayMs()) }
             }
             RefreshResult(failures = requested.associateWith { e })
+        } finally {
+            if (cold.isNotEmpty()) firstRequests.update { requests -> requests.filterValues { it !== request } }
         }
     }
 
@@ -235,7 +250,7 @@ class LiveMarketDataRepository(
         val last = lastAttempt[key] ?: return null
         val state = accepted.value[key]
         val incomplete = state?.failure in RETRYABLE_FAILURES || state?.ticker == null ||
-            (state?.confirmedAtElapsedMs ?: Long.MIN_VALUE) < last
+            (state.confirmedAtElapsedMs ?: Long.MIN_VALUE) < last
         return (last + REST_COOLDOWN_MS).takeIf { incomplete && it > now }
     }
 
@@ -483,6 +498,8 @@ class LiveMarketDataRepository(
         const val RETRY_MIN_MS = 5_000L
         const val RETRY_MAX_MS = 60_000L
 
+        // A stalled catalogue cannot leave an empty watchlist spinning without a way to retry.
+        const val FIRST_PRICE_LIMIT_MS = 30_000L
         const val STATUS_TICK_MS = 5_000L
         const val STATUS_STOP_TIMEOUT_MS = 5_000L
     }

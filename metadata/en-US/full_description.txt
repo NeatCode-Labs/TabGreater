@@ -1,38 +1,45 @@
-Track spot pairs, perpetual contracts and event outcomes on Android. Build watchlists across six exchanges, open charts and put the markets you follow on your home screen. Your phone gets prices directly from each exchange. No account, ads or tracking.
+Track spot pairs, perpetuals, event outcomes and daily crypto market indices on Android. Use watchlists, charts and home-screen widgets. No account, ads or tracking.
 
 <b>Watchlists</b>
 
-* Several named lists, each with its own layout: four tile sizes, two per row (Small, Compact) or full width (Medium, Large)
-* A sparkline on every tile over 1 hour, 24 hours, 7 days or 30 days
-* Five sort orders — Custom, Exchange + Pair, Pair + Exchange, Price, Change; drag to reorder, long-press to colour, move or delete a tile
-* Export and import every list as a JSON file, so a new phone is one file away
+* Named lists with four tile sizes and a choice of two tiles per row or full width
+* Pair sparklines over 1 hour, 24 hours, 7 days or 30 days. Daily indices show a longer trend when you select 1 hour or 24 hours.
+* Sort by exchange, pair, price or change, or drag to set a custom order. Hold a tile to colour, move or delete it.
+* Export and import watchlists as a JSON file
 
 <b>Live prices</b>
 
 * While the app is open, Binance, Gate.io, Hyperliquid, Kraken and KuCoin use live streams. MEXC prices refresh over REST.
-* Saved watchlist prices and mini-chart history remain available when present on the device; Cached, Old and History labels distinguish unconfirmed prices, stale prices and unverified history
-* Refresh failures have a Retry action; full charts need a successful data request for the selected pair and interval
-* Prices in en-US formatting, with signed percentages and "shrink zeros" for sub-cent pairs (0.0₄123)
+* Use saved prices and charts when available. Cached, Old and History labels describe what is shown.
+* Empty imported tiles show Loading while the first price request is in progress. Refresh failures have a Retry action.
+* en-US price formatting, signed percentages and compact sub-cent prices (0.0₄123)
 
-<b>Charts</b>
+<b>Exchange charts</b>
 
 * Candlestick, hollow candle, OHLC bar and area styles
-* Timeframes from 1 minute to 1 month, panning back through history on most exchanges (Kraken's public API only returns its newest ~720 bars)
-* 11 indicators: MA, EMA, BOLL, SAR, VOL, MACD, RSI, KDJ, CCI, DMI, OBV
-* Logarithmic or automatic scale, a fullscreen mode, and sharing the chart as a PNG
-* 30 drawing tools: trend lines, rays, horizontal and vertical lines, channels, Fibonacci retracement / extension / fans, Gann box, shapes, brush, wave patterns, text and tags — with a magnet that snaps to candle prices; drawings are kept per market
+* Timeframes from 1 minute to 1 month. Choose a UTC date for intraday history or browse earlier bars. Official Kraken and Gate.io archives extend some spot charts. Coverage depends on the market and interval.
+* 11 indicators including MA, EMA, BOLL, SAR, VOL, MACD, RSI, KDJ, CCI, DMI and OBV
+* Logarithmic or automatic scale, fullscreen, and options to share or save a chart as a PNG
+* 30 drawing tools with icons, a precision cursor, price snapping, undo and redo. Drag a point or the whole drawing. Change colour, width and line style as you draw.
+
+<b>Binance USDT perpetuals</b>
+
+Search BTCUSDT.P for the perpetual contract. Its chart offers Last, Mark and Binance Index prices, funding and open interest. Binance determines the available history.
+
+<b>Daily market indices</b>
+
+Choose Index in search for eight indices, including BTC.D and TOTAL, calculated on your device from CoinGecko's top 125 assets by USD market cap. History builds from daily readings. The 1D line shows one value per sampled day. The 1W and 1M OHLC candles use each period's sampled values.
 
 <b>Display</b>
 
-* Dark by default. Switch to Light or follow your device with System under Settings → Display → Theme. The full chart follows the selected theme.
-* Set how often watchlist prices and mini-charts redraw while exchange connections stay live.
+* Dark, Light and System themes for the app and charts
+* Adjustable redraw rate for watchlist prices and mini-charts
 
 <b>Home-screen widgets</b>
 
-* Resizable home-screen widgets, one pair per widget
-* The sparkline is a switch, on by default, and always shows the last 24 hours
-* A refresh cadence of your choice, from timed updates to a live connection
-* Android may show a system notification while the foreground service keeps widgets updated; TabGreater does not request notification permission or send price alerts
+* Resizable home-screen widgets, one market per widget
+* Optional sparklines cover 24 hours for pairs and up to 30 days for daily indices
+* Choose timed updates or a live connection. Android may show a system notice for the widget service.
 
 <b>Find a market</b>
 
@@ -42,11 +49,11 @@ Track spot pairs, perpetual contracts and event outcomes on Android. Build watch
 
 <b>Exchanges</b>
 
-Spot markets from Binance, Gate.io, Hyperliquid, Kraken, KuCoin and MEXC, plus Hyperliquid perpetual contracts and event outcomes. Exchange names are trademarks of their respective owners. TabGreater is independent of the exchanges.
+Spot markets from Binance, Gate.io, Hyperliquid, Kraken, KuCoin and MEXC, plus Binance USDⓈ-M USDT perpetuals and Hyperliquid perpetuals and outcomes. Exchange names are trademarks of their respective owners. TabGreater is independent of the exchanges.
 
 <b>Privacy</b>
 
-TabGreater has no backend, analytics or advertising. Prices come straight from each exchange's public API, so your IP address and requested pairs are visible to those exchanges. The add-pair screen can request CoinGecko's public ranking at most once a day for popular-pair suggestions; it falls back to saved or built-in suggestions. Lists, settings and drawings stay on your device and can be included in Android backup. Exporting or sharing sends only what you choose through the destination app.
+TabGreater has no backend, analytics or advertising. Exchanges receive your IP address and requested markets. Popular-pair suggestions and indices share one public CoinGecko request per 24 hours at most. CoinGecko receives your IP address and the same top 125 query for all users. Eligible local data can be included in Android backup. You choose where to export or share files.
 
 <b>Disclaimer</b>
 

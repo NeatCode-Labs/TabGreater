@@ -76,7 +76,9 @@ class BinanceAdapterRestTest {
 
         val request = server.takeRequest()
         assertEquals("/api/v3/exchangeInfo", request.url.encodedPath)
-        assertNull(request.url.query)
+        assertEquals("TRADING", request.url.queryParameter("symbolStatus"))
+        assertEquals("false", request.url.queryParameter("showPermissionSets"))
+        assertEquals(2, request.url.querySize)
     }
 
     @Test

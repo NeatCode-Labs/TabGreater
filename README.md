@@ -28,12 +28,13 @@
   <a href="SECURITY.md">Security</a>
 </p>
 
-TabGreater is a free, open-source Android watchlist for spot pairs, perpetual contracts and event outcomes.
-It shows prices from six exchanges on sparkline tiles, opens
-candlestick charts with indicators when price history is available, and keeps one-pair widgets on
-your home screen fresh through Android's foreground service. Android may show a
-service notice, depending on its version and settings. Your phone talks to the
-exchanges directly: there is no backend, no account and nothing is collected.
+TabGreater is a free, open-source Android watchlist for spot pairs, perpetual
+contracts, event outcomes and daily crypto market indices. It shows prices from
+six exchanges on sparkline tiles and opens charts with indicators when history
+is available. Android's foreground service keeps home-screen widgets up to date
+and may show a service notice, depending on the Android version and settings.
+Your phone fetches market data directly from the exchanges and CoinGecko.
+TabGreater has no backend, account or tracking.
 
 ## Highlights
 
@@ -47,21 +48,62 @@ exchanges directly: there is no backend, no account and nothing is collected.
 - **Live prices** — WebSocket streams while the app is open on Binance,
   Gate.io, Hyperliquid, Kraken and KuCoin. MEXC prices are polled over REST.
   Tiles can show saved candle history while new data is loading.
-  A fixed header icon shows price status without moving the tiles. Tap it for
-  details and Retry; hold it for its label.
-- **Charts** — candles / hollow / OHLC / area, timeframes 1 m … 1 M, eleven
+  After an import, empty tiles show **Loading** while the first price request
+  is in progress. Each exchange can finish independently. Tap the header icon
+  for details or hold it for its label. **Retry** is available for stale
+  prices and errors.
+- **Exchange charts** — candles / hollow / OHLC / area, timeframes 1 m … 1 M, eleven
   indicators (MA, EMA, BOLL, SAR, VOL, MACD, RSI, KDJ, CCI, DMI, OBV),
-  log / auto scale, fullscreen, share as PNG. You can pan back through history
-  on most exchanges; Kraken's public API returns only its newest ~720 bars.
-- **Drawing tools** — 30 tools behind the pencil: trend lines, rays, horizontal
-  and vertical lines, channels, Fibonacci retracement / extension / fans,
-  Gann box, shapes, brush, wave patterns, text and tags. Tap a drawing to
-  select it, drag to move it, lock or delete it; a magnet snaps points to
-  candle prices. Drawings are kept per market and survive timeframe changes
-  and restarts.
-- **Widgets** — one pair per widget. Drops as 2 × 1 and resizes freely from
+  log / auto scale and fullscreen. Swipe the interval strip or tap its arrows
+  to reveal more intervals. Tap **Share** to share a PNG or save it to your
+  gallery (choose a location on Android 8 and 9). Pan left or open **Chart type and
+  history** to see how much has loaded. **Go to start** loads older daily,
+  weekly or monthly bars in bounded batches. On intraday charts, **Earlier**
+  moves back a page and **Choose date** opens a window ending on the UTC day
+  you pick. Switching intraday intervals keeps that day. If there are no
+  candles, you can try a longer interval without re-entering the date.
+  **Latest** returns to the live feed. Coverage depends on the market,
+  timeframe and exchange. Supported Kraken and Gate.io spot charts can extend
+  past the live API using official exchange archives. Periods separated by a
+  publication gap open separately. Large archive downloads show their size first.
+- **Drawing tools** — the pencil opens 30 illustrated tools. Swipe up to see
+  more tools. The scrollbar shows your position in the list. Hold a tool to
+  favorite it or hold the pencil to repeat the last tool. Drag anywhere on
+  the plot to position the precision cursor, then tap or press the check
+  mark to place a point. Use two fingers to pan or zoom. Turn off Precision
+  cursor for direct taps. Use the floating toolbar to change the color, width
+  and line pattern before the first point or between points. On narrow charts,
+  tap the line sample for all three settings. The preview updates as you choose.
+  Placing the final point saves the drawing and its style as one undoable change
+  and leaves it unselected.
+  To adjust an anchor, tap the drawing and then its endpoint or **Edit points**.
+  Drag anywhere to move just that point. The arrows switch between points.
+  Tap the check mark or an empty spot to save, or cancel to restore the
+  original. You can also drag a handle directly, move the whole drawing,
+  change its style, lock it or delete it. Undo and redo in the pencil menu
+  apply to the last change in this chart session. Drawings are saved per market.
+- **Binance USDT perpetuals** — search for `BTCUSDT.P`, `BTC/USDT.P` or `BTC PERP`.
+  The `.P` suffix identifies a perpetual contract. The header tracks the last
+  trade. Tap **Futures** to select Last, Mark or Binance's Index price
+  for the chart. Collapse the panel to reclaim the space. On very short screens
+  or at large text sizes, the same controls open in a sheet. The selected price
+  stays visible on the button and the open interest chart stays on if enabled.
+  Tap Funding for full values and the next settlement, or Open interest
+  for its history. The live chart loads up to 30 days of open interest observations
+  as you pan. On an older intraday chart, **OI** loads the chosen UTC day's
+  observations when Binance publishes a file for that date. The minimum
+  sampling interval is 5 minutes. Weekly and monthly views use daily samples.
+  Volume indicators apply only to traded prices.
+- **Market indices** — choose Index in search to view eight indices calculated
+  on your device from CoinGecko's public ranking. A tile opens the index chart.
+  Use drawing tools and supported indicators on the 1D line or on 1W and 1M
+  candles built from daily readings. Tap **Overview** to see the selected index’s value,
+  composition, source and snapshot time. Close it to continue on the same chart.
+  `BTCDOMUSDT.P` is a separate Binance contract.
+- **Widgets** — one market per widget. Drops as 2 × 1 and resizes freely from
   110 × 40 dp up to 4 × 2 and beyond, always drawing the same layout. The
-  sparkline is a switch, on by default, and always shows the last 24 h. Refresh
+  sparkline is on by default. It covers 24 hours for pairs and up to 30 days
+  for daily indices. The percentage shows the 24-hour change when available. Refresh
   cadence of your choice, from every 15 minutes to live, using Android's
   foreground service (the system controls how its notice appears);
   battery use depends on the refresh cadence, device and network conditions.
@@ -69,7 +111,8 @@ exchanges directly: there is no backend, no account and nothing is collected.
   tokens are one tap away when you add a pair (ranking from CoinGecko,
   refreshed daily).
 - **Market search** — browse by name, symbol, instrument type and source in "+ Add pair" and widget setup. Scroll for more results.
-- **Sources** — Binance, Gate.io, Kraken, KuCoin and MEXC spot markets, plus Hyperliquid spot, perpetual and outcome markets.
+- **Sources** — Binance spot and USDⓈ-M USDT perpetuals, Gate.io, Kraken,
+  KuCoin and MEXC spot markets, plus Hyperliquid spot, perpetual and outcome markets.
 - **Display** — use Dark (default), Light, or System in Settings → Display → Theme.
   The full chart follows the selected theme. Use Watchlist refresh rate in the same section
   to set how often watchlist prices and mini-charts redraw.
@@ -81,10 +124,17 @@ exchanges directly: there is no backend, no account and nothing is collected.
 <table>
   <tr>
     <td align="center"><img src="docs/screenshots/watchlist.png" width="160" alt="Watchlist with sparkline tiles"><br><sub><b>Watchlist</b></sub></td>
-    <td align="center"><img src="docs/screenshots/chart.png" width="160" alt="Dark candlestick chart with indicators"><br><sub><b>Chart · Dark</b></sub></td>
-    <td align="center"><img src="docs/screenshots/chart-light.png" width="160" alt="Light BTC/EUR candlestick chart with volume"><br><sub><b>Chart · Light</b></sub></td>
+    <td align="center"><img src="docs/screenshots/chart.png" width="160" alt="Dark BTC/USDT spot chart with four-hour candles and volume"><br><sub><b>Spot · Dark</b></sub></td>
+    <td align="center"><img src="docs/screenshots/chart-light.png" width="160" alt="Light BTC/USDT perpetual chart with funding, volume, open interest and a trend line"><br><sub><b>Futures · Light</b></sub></td>
     <td align="center"><img src="docs/screenshots/widgets.png" width="160" alt="Home-screen ticker widgets"><br><sub><b>Widgets</b></sub></td>
     <td align="center"><img src="docs/screenshots/settings.png" width="160" alt="Settings showing the theme and watchlist refresh rate"><br><sub><b>Settings</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/search.png" width="160" alt="BTC/USDT spot and perpetual markets selected together"><br><sub><b>Market search</b></sub></td>
+    <td align="center"><img src="docs/screenshots/indices.png" width="160" alt="Eight daily indices with BTC.D and TOTAL3 selected"><br><sub><b>Indices</b></sub></td>
+    <td align="center"><img src="docs/screenshots/drawing-tools.png" width="160" alt="Drawing tool icons and the precision cursor setting"><br><sub><b>Drawing tools</b></sub></td>
+    <td align="center"><img src="docs/screenshots/drawing-style.png" width="160" alt="Positioning the end of a blue trend line with the floating style controls"><br><sub><b>Live preview</b></sub></td>
+    <td align="center"><img src="docs/screenshots/chart-crosshair.png" width="160" alt="Crosshair at a selected time and price"><br><sub><b>Crosshair</b></sub></td>
   </tr>
 </table>
 
@@ -198,11 +248,34 @@ battery-optimisation permissions to comply with Play policy.
 </details>
 
 <details>
-<summary><b>Where does the "popular pairs" list come from?</b></summary>
+<summary><b>How are popular pairs and market indices calculated?</b></summary>
 
-From CoinGecko's public market-cap ranking, fetched at most once a day and
-cached on the device; stablecoins and wrapped tokens are filtered out. If the
-request fails, the app falls back to the last cached list.
+The app shares a single public CoinGecko ranking across search, market indices
+and widgets. Shortcuts exclude stablecoins and wrapped tokens. A sent request
+counts toward the 24-hour limit even if the server responds with an error.
+The app keeps the previous ranking if the refresh fails.
+
+The daily indices use the full top 125 by USD market cap, including stablecoins.
+`TOTAL` sums that basket. `TOTAL2` excludes Bitcoin and `TOTAL3` excludes
+Bitcoin and Ethereum. `OTHERS` excludes the ten largest assets at each reading.
+`BTC.D`, `ETH.D`, `USDT.D` and `OTHERS.D` show their shares of `TOTAL`.
+These definitions are specific to TabGreater and may differ from similarly
+named series elsewhere. The 1D chart uses one observation per sampled UTC day.
+Your device builds its history as it receives valid rankings. Offline days or
+unavailable rankings can leave gaps.
+An index tile on a 1-hour or 24-hour watchlist shows a labelled trend of up to
+30 days. The percentage and sort order still use the chosen period. Missing
+changes appear as a dash. **Chart type & history** lets you open an earlier
+range separately so indicators do not carry across a missing period.
+
+Weekly (Monday through Sunday) and calendar-month OHLC candles use the first,
+highest, lowest and last **daily snapshots** of each index in UTC. Highs and lows
+cover the sampled values. The chart shows the sample count for the selected
+period. Each candle requires at least two observations, and each plotted
+series requires at least two consecutive points or candles. While a new week or
+month has only one reading, the header shows the current value and the date
+indicates the end of the plotted series. Volume indicators are unavailable for
+these indices, and indicators that need a price range require 1W or 1M candles.
 
 </details>
 
@@ -224,7 +297,7 @@ licences are listed in [NOTICE](NOTICE) and in the app under
 **Settings → ABOUT**: [KLineChart](https://github.com/klinecharts/KLineChart)
 (Apache-2.0) powers the chart, the brand font is
 [Righteous](https://fonts.google.com/specimen/Righteous) (SIL OFL 1.1), and
-the popular-pairs list is powered by [CoinGecko](https://www.coingecko.com).
+the popular pairs and market indices are powered by [CoinGecko](https://www.coingecko.com).
 
 Exchange names are trademarks of their respective owners. TabGreater is not
 affiliated with, endorsed by or sponsored by any exchange or data provider.

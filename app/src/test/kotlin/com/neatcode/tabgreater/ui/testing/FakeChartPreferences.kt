@@ -17,6 +17,19 @@ class FakeChartPreferences(initial: ChartSettings = ChartSettings.DEFAULT) : Cha
 
     override val settings: Flow<ChartSettings> = state
 
+    override suspend fun setPrecisionDrawing(enabled: Boolean) {
+        state.value = state.value.copy(precisionDrawing = enabled)
+    }
+
+    override suspend fun toggleFavorite(name: String) {
+        val tools = state.value.favoriteTools
+        state.value = state.value.copy(favoriteTools = if (name in tools) tools - name else tools + name)
+    }
+
+    override suspend fun setLastTool(name: String) {
+        state.value = state.value.copy(lastTool = name)
+    }
+
     /** Current value, for assertions. */
     val value: ChartSettings get() = state.value
 
@@ -32,8 +45,10 @@ class FakeChartPreferences(initial: ChartSettings = ChartSettings.DEFAULT) : Cha
         state.value = state.value.copy(logScale = enabled)
     }
 
-    override suspend fun setIndicators(indicators: List<IndicatorSpec>) {
-        state.value = state.value.copy(indicators = IndicatorCatalogue.sanitize(indicators))
+    override suspend fun toggleIndicator(spec: IndicatorSpec) {
+        val saved = state.value.indicators
+        val next = if (spec in saved) saved - spec else saved + spec
+        state.value = state.value.copy(indicators = IndicatorCatalogue.sanitize(next))
     }
 
     override suspend fun setMagnetMode(mode: MagnetMode) {
