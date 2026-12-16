@@ -41,13 +41,15 @@ import com.neatcode.tabgreater.ui.theme.TGType
 
 private val FilterShape = RoundedCornerShape(percent = 50)
 
-/** The only search filters: instrument kind and exchange source. */
+/** Independent type, source and TradFi filters. */
 @Composable
 fun SearchMarketFilterRow(
     kind: InstrumentKind?,
     source: ExchangeId?,
     onKindSelected: (InstrumentKind?) -> Unit,
     onSourceSelected: (ExchangeId?) -> Unit,
+    tradFi: TradFiGroup?,
+    onTradFiSelected: (TradFiGroup?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -79,6 +81,15 @@ fun SearchMarketFilterRow(
                 ExchangeId.entries.map { it to it.displayName },
             selected = source,
             onSelected = onSourceSelected,
+        )
+        Spacer(Modifier.width(8.dp))
+        val label = tradFi?.label ?: "TradFi"
+        FilterMenu(
+            label = label,
+            contentDescription = "TradFi filter, $label",
+            options = listOf(null to "All markets") + TradFiGroup.entries.map { it to it.label },
+            selected = tradFi,
+            onSelected = onTradFiSelected,
         )
     }
 }

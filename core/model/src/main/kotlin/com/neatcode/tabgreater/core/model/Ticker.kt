@@ -25,6 +25,8 @@ data class Ticker(
     val timestamp: Long,
     /** Quote-only stream frames carry an older last price; they must not renew its freshness. */
     @kotlinx.serialization.Transient val confirmsPrice: Boolean = true,
+    /** A venue can keep broadcasting its last price during a trading break. */
+    @kotlinx.serialization.Transient val tradingPaused: Boolean = false,
 )
 
 /** One OHLCV bar. [openTime] is epoch millis (UTC) of the bar start. */

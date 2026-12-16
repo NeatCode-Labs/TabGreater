@@ -37,7 +37,7 @@ class MarketIndexSearchRoomTest {
                 override suspend fun read(): CachedPopularPairs? = null
                 override suspend fun write(ranking: CachedPopularPairs) = Unit
             }, source = { error("Searching the local catalogue must not fetch a ranking") }))
-            val repository = RoomMarketRepository(db.marketDao(), ExchangeRegistry(listOf(TestBinance, indices)))
+            val repository = RoomMarketRepository(db.marketDao(), ExchangeRegistry(listOf(TestBinance(), indices)))
             repository.refreshAll(force = true)
             val btc = MarketKey("binance:BTC/USDT")
             val perp = MarketKey("binance:PERP_BTC/USDT")
@@ -64,7 +64,41 @@ class MarketIndexSearchRoomTest {
         }
     }
 
-    private object TestBinance : ExchangeAdapter {
+    @Test
+    fun dollarIndexSearchMatchesTheDisplayedContractWithoutMatchingAnUnrelatedSpotToken() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            InstrumentationRegistry.getInstrumentation().targetContext, TabGreaterDatabase::class.java,
+        ).build()
+        try {
+            val contract = MarketKey("bingx:PERP_DXY/USDT")
+            val spot = MarketKey("binance:DXY/USDT")
+            val bingx = object : TestBinance() {
+                override val id = ExchangeId.BINGX
+                override suspend fun listMarkets() = listOf(
+                    Market(contract, "NCSIDXY2USD-USDT", 2, underlying = "DXY",
+                        instrumentKind = InstrumentKind.PERPETUAL, displayName = "DXY/USDT.P",
+                        description = "US Dollar Index · Perpetual contract"),
+                )
+            }
+            val spotSource = object : TestBinance() {
+                override suspend fun listMarkets() = listOf(Market(spot, "DXYUSDT", 2))
+            }
+            val repository = RoomMarketRepository(db.marketDao(), ExchangeRegistry(listOf(spotSource, bingx)))
+            repository.refreshAll(force = true)
+            for (query in listOf("DXYUSDT.P", "dxy/usdt.p", "DXY PERP", "US Dollar Index")) {
+                assertEquals(query, listOf(contract), repository.searchPage(query).map { it.key })
+            }
+            for (query in listOf("DXY", "DXYUSDT", "DXY/USDT")) {
+                assertEquals(query, contract, repository.searchPage(query, exchange = ExchangeId.BINGX).single().key)
+                assertEquals(query, spot, repository.searchPage(query, instrumentKind = InstrumentKind.SPOT).single().key)
+                assertTrue(repository.searchPage(query, instrumentKind = InstrumentKind.INDEX).isEmpty())
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    private open class TestBinance : ExchangeAdapter {
         override val id = ExchangeId.BINANCE
         override val nativeTimeframes = setOf(Timeframe.M1)
         override suspend fun listMarkets(): List<Market> = listOf(

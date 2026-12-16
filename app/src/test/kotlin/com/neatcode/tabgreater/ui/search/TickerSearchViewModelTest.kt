@@ -286,6 +286,41 @@ class TickerSearchViewModelTest {
         assertTrue(viewModel.uiState.value.finished)
     }
 
+    @Test
+    fun `TradFi intersects type and source and excludes token lookalikes and inactive contracts`() {
+        val dxy = MarketKey("bingx:PERP_DXY/USDT")
+        val forex = MarketKey("kraken:EUR/USD")
+        searchTest({
+            markets.put(Market(dxy, "NCSIDXY2USD-USDT", 2, instrumentKind = InstrumentKind.PERPETUAL,
+                underlying = "DXY", displayName = "DXY/USDT.P"))
+            markets.put(Market(MarketKey("bingx:PERP_DJI/USDT"), "DJI", 1, active = false))
+            markets.put(MarketKey("binance:DXY/USDT"))
+            markets.put(forex)
+        }) { vm ->
+            vm.onTradFiChange(TradFiGroup.INDICES)
+            runCurrent()
+            assertEquals(listOf(dxy), vm.uiState.value.results.map { it.key })
+            type(vm, "USDX")
+            assertEquals(listOf(dxy), vm.uiState.value.results.map { it.key })
+            type(vm, "DXYUSDT.P")
+            assertEquals(listOf(dxy), vm.uiState.value.results.map { it.key })
+            vm.onInstrumentKindChange(InstrumentKind.SPOT)
+            runCurrent()
+            assertTrue(vm.uiState.value.results.isEmpty())
+            type(vm, "")
+            vm.onTradFiChange(TradFiGroup.ALL)
+            runCurrent()
+            assertEquals(listOf(forex), vm.uiState.value.results.map { it.key })
+            vm.onSourceChange(ExchangeId.BINGX)
+            runCurrent()
+            assertTrue(vm.uiState.value.results.isEmpty())
+            vm.onInstrumentKindChange(null)
+            runCurrent()
+            assertEquals(listOf(dxy), vm.uiState.value.results.map { it.key })
+            assertFalse(vm.uiState.value.hasMore)
+        }
+    }
+
     private fun seedCatalogue() {
         markets.put(MarketKey("binance:BTC/USDT"))
         markets.put(MarketKey("binance:ETH/USDT"))

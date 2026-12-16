@@ -194,6 +194,8 @@ class WidgetConfigActivity : ComponentActivity() {
      * like [GlanceWidgetRefresher]. Missing data stays blank until a real reading is available.
      */
     private suspend fun previewModel(key: MarketKey): WidgetRenderModel? {
+        // BingX uses an appearance-only preview, including for Android's task thumbnail.
+        if (key.exchange == ExchangeId.BINGX) return null
         val ticker = refresher.tickerFor(key) ?: return null
         val market = refresher.marketFor(key)
         return WidgetModelFactory.build(
@@ -538,6 +540,7 @@ private fun WidgetConfigScreen(
             onSourceSelected = { source = it },
         )
 
+        val current = results.filters == filters && searchText == query.trim()
         // Quick-add chips only make sense as a starting point; once the user types they are noise.
         if (query.isBlank() && !filters.isFiltered) {
             PopularPairsRow(
@@ -551,6 +554,7 @@ private fun WidgetConfigScreen(
             if (showAppearance) {
                 AppearancePane(
                     daily = MarketIndex.from(selected) != null,
+                    bingx = selected.exchange == ExchangeId.BINGX,
                     backgroundArgb = background,
                     onBackgroundChange = { background = it },
                     alpha = alpha,
@@ -559,7 +563,6 @@ private fun WidgetConfigScreen(
                     onShowSparklineChange = { showSparkline = it },
                 )
             } else {
-                val current = results.filters == filters && searchText == query.trim()
                 ResultsPane(
                     results = if (current) results.markets else emptyList(),
                     listState = resultsListState,
@@ -586,7 +589,9 @@ private fun WidgetConfigScreen(
             onCancel = onCancel,
             onSave = {
                 val key = selected
-                if (key != null) onSave(WidgetConfig(key, background, alpha, showSparkline))
+                if (key != null) {
+                    onSave(WidgetConfig(key, background, alpha, showSparkline))
+                }
             },
         )
     }
@@ -611,7 +616,8 @@ private fun WidgetPreview(
     modifier: Modifier = Modifier,
 ) {
     val blended = WidgetConfig.blend(backgroundArgb, alpha)
-    val live = data?.takeIf { it.hasData && it.marketKey == key }?.copy(showSparkline = showSparkline)
+    val bingx = key?.exchange == ExchangeId.BINGX
+    val live = data?.takeIf { !bingx && it.hasData && it.marketKey == key }?.copy(showSparkline = showSparkline)
     val scheme = WidgetPalette.of(blended)
     val resources = LocalResources.current
     val sample = PreviewData(
@@ -633,6 +639,7 @@ private fun WidgetPreview(
     )
     Column(modifier) {
         val title = when {
+            bingx -> R.string.widget_config_bingx_preview
             live == null -> R.string.widget_config_preview_missing
             showSparkline && !sample.showSparkline -> R.string.widget_config_preview_history
             else -> R.string.widget_config_preview
@@ -1142,6 +1149,7 @@ private fun ResultsPane(
 @Composable
 private fun AppearancePane(
     daily: Boolean,
+    bingx: Boolean,
     backgroundArgb: Long,
     onBackgroundChange: (Long) -> Unit,
     alpha: Float,
@@ -1208,8 +1216,12 @@ private fun AppearancePane(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.widget_config_sparkline), style = TWType.row)
-                Text(stringResource(if (daily) R.string.widget_config_daily_note else R.string.widget_config_sparkline_note),
-                    style = TWType.subtitle)
+                val note = when {
+                    bingx -> R.string.widget_config_bingx_sparkline_note
+                    daily -> R.string.widget_config_daily_note
+                    else -> R.string.widget_config_sparkline_note
+                }
+                Text(stringResource(note), style = TWType.subtitle)
             }
             Switch(
                 checked = showSparkline,

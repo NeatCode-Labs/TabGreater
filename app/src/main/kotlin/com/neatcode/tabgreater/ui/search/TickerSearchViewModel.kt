@@ -41,6 +41,7 @@ data class TickerSearchUiState(
     val popularPairs: List<String> = DEFAULT_POPULAR_PAIRS,
     val instrumentKind: InstrumentKind? = null,
     val source: ExchangeId? = null,
+    val tradFi: TradFiGroup? = null,
     /** A new query or filter is being applied, so stale rows stay hidden. */
     val pending: Boolean = false,
     val hasMore: Boolean = false,
@@ -69,7 +70,8 @@ class TickerSearchViewModel(
     private val popularPairs = MutableStateFlow(DEFAULT_POPULAR_PAIRS)
     private val catalogueRevision = MutableStateFlow(0)
     private val retryRevision = MutableStateFlow(0)
-    private val filters = combine(instrumentKind, source, ::Filters)
+    private val tradFi = MutableStateFlow<TradFiGroup?>(null)
+    private val filters = combine(instrumentKind, source, tradFi, ::Filters)
 
     private val requests: Flow<Request> = query
         .debounce { text -> if (text.isBlank()) 0L else DEBOUNCE_MS }
@@ -82,7 +84,7 @@ class TickerSearchViewModel(
         .combine(retryRevision) { (request, catalogRevision), retry -> Triple(request, catalogRevision, retry) }
         .distinctUntilChanged()
 
-    private val found = MutableStateFlow(Found(Request("", Filters(null, null)), pending = true))
+    private val found = MutableStateFlow(Found(Request("", Filters(null, null, null)), pending = true))
     private var activeGeneration = 0L
     private var loadMoreJob: Job? = null
 
@@ -103,6 +105,7 @@ class TickerSearchViewModel(
             popularPairs = popular,
             instrumentKind = currentFilters.kind,
             source = currentFilters.source,
+            tradFi = currentFilters.tradFi,
             pending = !current || result.pending,
             hasMore = current && !result.pending && result.hasMore,
             loadingMore = current && result.loadingMore,
@@ -141,6 +144,10 @@ class TickerSearchViewModel(
 
     fun onSourceChange(value: ExchangeId?) {
         source.value = value
+    }
+
+    fun onTradFiChange(value: TradFiGroup?) {
+        tradFi.value = value
     }
 
     fun toggle(key: MarketKey) {
@@ -220,20 +227,26 @@ class TickerSearchViewModel(
             Found(request, pending = true)
         }
         try {
-            val page = marketRepository.searchPage(
-                query = request.query,
-                limit = retainedCount + 1,
-                offset = 0,
-                instrumentKind = request.filters.kind,
-                exchange = request.filters.source,
-            )
+            val group = request.filters.tradFi
+            val page = if (group == null) {
+                marketRepository.searchPage(
+                    query = request.query,
+                    limit = retainedCount + 1,
+                    offset = 0,
+                    instrumentKind = request.filters.kind,
+                    exchange = request.filters.source,
+                )
+            } else {
+                val keys = TradFi.keys(group, request.filters.source)
+                TradFi.filter(keys, marketRepository.getMarkets(keys), request.query, request.filters.kind)
+            }
             if (generation == activeGeneration) {
                 emit(
                     Found(
                         request = request,
-                        markets = page.take(retainedCount).distinctBy { it.key },
+                        markets = (if (group == null) page.take(retainedCount) else page).distinctBy { it.key },
                         nextOffset = retainedCount,
-                        hasMore = page.size > retainedCount,
+                        hasMore = group == null && page.size > retainedCount,
                     ),
                 )
             }
@@ -249,7 +262,7 @@ class TickerSearchViewModel(
         }
     }
 
-    private data class Filters(val kind: InstrumentKind?, val source: ExchangeId?)
+    private data class Filters(val kind: InstrumentKind?, val source: ExchangeId?, val tradFi: TradFiGroup?)
     private data class Request(val query: String, val filters: Filters)
     private data class Found(
         val request: Request,

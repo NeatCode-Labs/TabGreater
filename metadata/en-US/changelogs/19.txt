@@ -1,0 +1,4 @@
+Find traditional markets alongside crypto with the new TradFi filter.
+• Browse indices, forex, commodities and Treasury yields.
+• Follow five BingX perpetuals including DXY, the US Dollar Index contract. Contract prices can differ from the index.
+• View saved candles during trading breaks. Watched BingX pairs download up to 1,440 candles per interval when trading is open. To stop automatic downloads, turn off Download BingX history in Settings.

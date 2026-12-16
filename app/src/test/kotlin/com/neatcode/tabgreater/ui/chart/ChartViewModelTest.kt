@@ -83,6 +83,27 @@ class ChartViewModelTest {
         withTimeoutOrNull(EVENT_TIMEOUT_MS) { events.first() }
 
     @Test
+    fun `history download preference is available for a pair on another watchlist`() = runTest(dispatcher) {
+        val bingxKey = MarketKey("bingx:PERP_DXY/USDT")
+        appSettings.setSelectedWatchlistId(watchlists.seed("Selected"))
+        val other = watchlists.seed("Other")
+        val viewModel = ChartViewModel(
+            bingxKey, markets, watchlists, live, sparklines, chartSettings, appSettings, drawingState,
+        )
+
+        assertNull(viewModel.bingxHistoryEnabledWhileFollowed.first())
+        watchlists.addItems(other, listOf(bingxKey))
+        assertEquals(true, viewModel.bingxHistoryEnabledWhileFollowed.first())
+        viewModel.setBingxHistoryEnabled(false)
+        advanceUntilIdle()
+        assertEquals(false, appSettings.bingxHistoryEnabled.first())
+        assertEquals(false, viewModel.bingxHistoryEnabledWhileFollowed.first())
+
+        watchlists.deleteWatchlist(other)
+        assertNull(viewModel.bingxHistoryEnabledWhileFollowed.first())
+    }
+
+    @Test
     fun `header formats the ticker with the market's price precision`() = runTest(dispatcher) {
         live.tickers.value = mapOf(
             key to Ticker(

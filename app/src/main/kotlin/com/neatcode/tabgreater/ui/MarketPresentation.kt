@@ -1,5 +1,6 @@
 package com.neatcode.tabgreater.ui
 
+import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import java.math.BigDecimal
@@ -288,7 +289,7 @@ private val EVENT_DATE_FORMAT_WITH_SECONDS: DateTimeFormatter =
 
 /** Contract kind, quote unit and event deadline, when the source provides them. */
 internal fun Market.contextLabel(): String = buildList {
-    add(instrumentKind.label)
+    add(if (exchange == ExchangeId.BINGX) description ?: instrumentKind.label else instrumentKind.label)
     outcomeSide?.takeIf(String::isNotBlank)?.let(::add)
     venue?.takeIf(String::isNotBlank)?.let(::add)
     unit?.takeIf(String::isNotBlank)?.let(::add)

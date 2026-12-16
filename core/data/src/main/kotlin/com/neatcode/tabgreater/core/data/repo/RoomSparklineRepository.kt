@@ -19,6 +19,7 @@ class RoomSparklineRepository(
     private val registry: ExchangeRegistry,
     private val elapsed: () -> Long = SystemClock::elapsedRealtime,
     private val epoch: () -> Long = System::currentTimeMillis,
+    private val bingxDao: CandleDao? = null,
 ) : SparklineRepository {
     private data class Key(val market: MarketKey, val period: SparkPeriod)
     private class Session(val key: Key, initial: List<Candle>, context: CoroutineContext) {
@@ -94,11 +95,12 @@ class RoomSparklineRepository(
             // Quiet markets still advance their time window and stop treating a closed bar as forming.
             while (isActive) { delay(5_000); session.lock.withLock { publish(session) } }
         }
-        session.scope.launch {
+        val dao = cacheFor(key.market)
+        if (dao != null) session.scope.launch {
             // Room also changes during an explicit refresh and during cache maintenance.
             while (isActive) {
                 try {
-                    candleDao.observeLatest(key.market.value, key.period.timeframe.id, key.period.candles * 2)
+                    dao.observeLatest(key.market.value, key.period.timeframe.id, key.period.candles * 2)
                         .distinctUntilChanged().collect { rows ->
                             session.lock.withLock {
                                 for (bar in rows.asReversed().map { it.toModel() }) {
@@ -257,6 +259,9 @@ class RoomSparklineRepository(
     }
 
     private suspend fun persist(session: Session, bars: List<Candle>) {
+        // The BingX adapter writes the shared chart and sparkline window once. A tile-sized
+        // prune here would discard the extra bars needed for charts after a process restart.
+        if (session.key.market.exchange == ExchangeId.BINGX) return
         try {
             candleDao.upsertAll(bars.map { it.toEntity(session.key.market, session.key.period.timeframe) })
             val keep = candleDao.latest(session.key.market.value, session.key.period.timeframe.id, session.key.period.candles * 2)
@@ -275,8 +280,12 @@ class RoomSparklineRepository(
         }
         return snapshot(Key(key, period), load(Key(key, period)), 0, HistoryState.CACHED)
     }
+    private fun cacheFor(key: MarketKey): CandleDao? =
+        if (key.exchange == ExchangeId.BINGX) bingxDao else candleDao
+
     private suspend fun load(key: Key): List<Candle> = try {
-        candleDao.latest(key.market.value, key.period.timeframe.id, key.period.candles * 2).asReversed().map { it.toModel() }
+        cacheFor(key.market)?.latest(key.market.value, key.period.timeframe.id, key.period.candles * 2)
+            .orEmpty().asReversed().map { it.toModel() }
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) { Log.w(TAG, "candle cache unavailable", e); emptyList() }
 

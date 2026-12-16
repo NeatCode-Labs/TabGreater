@@ -210,6 +210,7 @@ internal fun PriceRefreshIssue.explanationRes(nowEpochMs: Long): Int? = when (ki
         ExchangeFailureKind.FORBIDDEN -> R.string.price_status_issue_forbidden
         ExchangeFailureKind.REGION_RESTRICTED -> R.string.price_status_issue_region
         ExchangeFailureKind.INVALID_MARKET -> R.string.price_status_issue_market
+        ExchangeFailureKind.MARKET_PAUSED -> R.string.bingx_market_paused
         ExchangeFailureKind.INVALID_RESPONSE -> R.string.price_status_issue_response
         ExchangeFailureKind.DEFERRED -> R.string.price_status_issue_deferred
         ExchangeFailureKind.TRANSIENT, null -> R.string.price_status_issue_error

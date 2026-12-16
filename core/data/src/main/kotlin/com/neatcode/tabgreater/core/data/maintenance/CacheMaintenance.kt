@@ -37,6 +37,7 @@ class CacheMaintenance(
      * its sparkline never comes back.
      */
     private val extraKeys: Flow<Set<MarketKey>> = flowOf(emptySet()),
+    private val bingxDao: CandleDao? = null,
 ) {
 
     /** Starts pruning in the app scope; the returned [Job] lives as long as the process. */
@@ -63,6 +64,7 @@ class CacheMaintenance(
             val keep = keys.mapTo(HashSet(keys.size)) { it.value }
             deleteStale(candleDao.distinctKeys(), keep) { candleDao.deleteByKeys(it) }
             deleteStale(snapshotDao.distinctKeys(), keep) { snapshotDao.deleteByKeys(it) }
+            bingxDao?.let { dao -> deleteStale(dao.distinctKeys(), keep) { dao.deleteByKeys(it) } }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -23,8 +23,8 @@ import java.util.concurrent.TimeUnit
  * every 15 minutes, **whether or not** [LiveTickerService] is alive and whether or not live mode
  * is enabled. It is what keeps the widget from going stale after an OEM kills the service.
  *
- * This is the only WorkManager job in the app — the service itself never enqueues work while it
- * runs, because Android 16 applies job runtime quotas even to jobs running alongside an FGS.
+ * The service never enqueues work while it runs. The separate BingX history worker
+ * is scheduled from watchlist membership, independently of widget refreshes.
  */
 class WidgetRefreshWorker(
     context: Context,

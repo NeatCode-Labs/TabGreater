@@ -77,6 +77,7 @@ fun ChartView(
     historyTarget: HistoryTarget? = null,
     window: HistoryWindow? = null,
     onHistoryHandled: () -> Unit = {},
+    sessionRefresh: Int = 0,
 ) {
     require((market.key.exchange == ExchangeId.INDICES) == (indexSeries != null))
     if (indexSeries != null) {
@@ -113,6 +114,7 @@ fun ChartView(
             logScale = logScale,
             autoScaleTick = autoScaleTick,
             historyTarget = historyTarget,
+            sessionRefresh = sessionRefresh,
             window = window,
             onHistoryHandled = onHistoryHandled,
             bridge = bridge,
@@ -139,6 +141,7 @@ private fun ChartCanvas(
     logScale: Boolean,
     autoScaleTick: Int,
     historyTarget: HistoryTarget?,
+    sessionRefresh: Int,
     window: HistoryWindow?,
     onHistoryHandled: () -> Unit,
     bridge: ChartBridge,
@@ -165,7 +168,7 @@ private fun ChartCanvas(
         return
     }
     val hostToken = remember { bridge.attachHost() }
-    var booted by remember(market, timeframe, priceSource, indexSeries, window) { mutableStateOf(false) }
+    var booted by remember(market, timeframe, priceSource, indexSeries, window, sessionRefresh) { mutableStateOf(false) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     // Read by the market effect without restarting it: restored drawings take the current magnet.
     val currentMagnet by rememberUpdatedState(magnetMode)
@@ -186,9 +189,9 @@ private fun ChartCanvas(
 
     // The 10 s budget counts only foreground time. Stopping the Activity cancels this wait and the
     // remaining budget resumes on the next STARTED transition.
-    LaunchedEffect(market, timeframe, priceSource, webView, hostToken, indexSeries, window) {
+    LaunchedEffect(market, timeframe, priceSource, webView, hostToken, indexSeries, window, sessionRefresh) {
         val target = ChartTarget(market.key, timeframe, priceSource, window?.target?.before)
-        val targetToken = bridge.onMarketChanged(target, hostToken)
+        val targetToken = bridge.onMarketChanged(target, hostToken, keepVisible = sessionRefresh > 0)
         val pageToken = bridge.activePageToken
         var remainingMs = HANDSHAKE_TIMEOUT_MS
         var configured = false

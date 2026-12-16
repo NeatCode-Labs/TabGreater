@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -27,6 +28,23 @@ class CacheMaintenanceTest {
     private val repository = RoomWatchlistRepository(daos.watchlists, daos.items)
     private val candleDao = FakeCandleDao()
     private val snapshotDao = FakeTickerSnapshotDao()
+
+    @Test
+    fun `private candles survive a pin and are pruned after the last reference is removed`() = runTest {
+        val privateDao = FakeCandleDao()
+        val pinned = MarketKey("bingx:PERP_DXY/USDT")
+        val removed = MarketKey("bingx:PERP_DJI/USDT")
+        repository.ensureDefault()
+        privateDao.upsertAll(listOf(candleEntity(pinned.value, 1L), candleEntity(removed.value, 1L)))
+        val pins = MutableStateFlow(setOf(pinned))
+        val cleanup = CacheMaintenance(repository, candleDao, snapshotDao, backgroundScope,
+            extraKeys = pins, bingxDao = privateDao)
+        cleanup.pruneOnce()
+        assertEquals(listOf(pinned.value), privateDao.distinctKeys())
+        pins.value = emptySet()
+        cleanup.pruneOnce()
+        assertTrue(privateDao.distinctKeys().isEmpty())
+    }
 
     @Test
     fun `the first run drops caches nothing references any more`() = runTest {

@@ -196,16 +196,18 @@ class ChartBridge(
     }
 
     /** Begins a market or timeframe transition and invalidates every older asynchronous reply. */
-    fun onMarketChanged(target: ChartTarget, hostToken: Long): Long {
+    fun onMarketChanged(target: ChartTarget, hostToken: Long, keepVisible: Boolean = false): Long {
         if (!isCurrentHost(hostToken)) return targetGeneration
         previousTarget = currentTarget
         previousTargetGeneration = targetGeneration
         currentTarget = target
         targetGeneration++
         autoScaleState.value = true
-        historyState.value = null
+        if (!keepVisible || availabilityState.value != ChartAvailability.Ready(target)) {
+            historyState.value = null
+            availabilityState.value = ChartAvailability.Loading(target)
+        }
         drawingStateFlow.value = DrawingState.IDLE
-        availabilityState.value = ChartAvailability.Loading(target)
         close()
         return targetGeneration
     }

@@ -1,5 +1,6 @@
 package com.neatcode.tabgreater.widget
 
+import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.Market
@@ -16,9 +17,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Everything one widget draws, already formatted. It is written into the widget's Glance state as
- * JSON, so `provideGlance` is a pure read: the widget host can re-inflate instantly and the
- * rendering never touches Room or the network.
+ * Everything one widget draws, already formatted. Glance normally restores it from JSON, while
+ * BingX restores a placeholder and draws the live model from process memory.
  *
  * The sparkline (24 h for pairs, up to 30 days for daily indices) travels as its (already downsampled, <= 96) closes rather than as a bitmap:
  * the pixel size is only known inside the composition, and points survive process death while an
@@ -87,6 +87,35 @@ data class WidgetRenderModel(
         val type = details.substringBefore(" · ")
         return if (InstrumentKind.entries.any { it.label == type }) details else marketContext
     }
+}
+
+/** Only static fields cross into durable Glance state for BingX. */
+internal fun WidgetRenderModel.forGlanceStorage(): WidgetRenderModel =
+    if (marketKey?.exchange == ExchangeId.BINGX) {
+        WidgetRenderModel(
+            key = key,
+            exchange = exchange,
+            pair = pair,
+            price = PriceFormat.NO_VALUE,
+            change = PriceFormat.NO_VALUE,
+            changeUp = false,
+            hasData = false,
+            stale = true,
+            updatedLabel = "",
+            backgroundArgb = backgroundArgb,
+            showSparkline = showSparkline,
+            hasChange = false,
+            marketContext = marketContext,
+        )
+    } else {
+        this
+    }
+
+/** An old process model cannot override a different pair or appearance selected in Glance. */
+internal fun WidgetRenderModel.forDisplay(live: WidgetRenderModel?): WidgetRenderModel {
+    if (marketKey?.exchange != ExchangeId.BINGX) return this
+    val placeholder = forGlanceStorage()
+    return live?.takeIf { it.forGlanceStorage() == placeholder } ?: placeholder
 }
 
 /** Outcome sides lead so a long question cannot hide the only distinction in a widget/result row. */

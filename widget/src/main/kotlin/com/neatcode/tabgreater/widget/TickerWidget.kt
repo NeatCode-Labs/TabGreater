@@ -6,6 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,6 +48,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
+import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.TGColors
 import com.neatcode.tabgreater.core.model.TGDimens
 
@@ -53,9 +56,9 @@ import com.neatcode.tabgreater.core.model.TGDimens
  * The home-screen ticker widget: **one pair per widget**, configured with
  * [WidgetConfigActivity] and repainted by [GlanceWidgetRefresher].
  *
- * `provideGlance` is deliberately a pure read of the widget's Glance state — the JSON
- * [WidgetRenderModel] the refresher stored. Nothing here touches Room, the network or Koin, so the
- * launcher can re-inflate the widget after a process death without showing a loading state.
+ * `provideGlance` reads the widget's Glance state and, for BingX, joins it with the live model
+ * held by the refresher. After process death the launcher can draw the stored placeholder until
+ * a new price arrives. The composition never reads Room or the network.
  *
  * `SizeMode.Exact`: `LocalSize.current` is the launcher's real slot, not a declared breakpoint, so
  * every home grid — the Pixel's and One UI's five-column one alike — gets the *same* picture,
@@ -68,8 +71,10 @@ class TickerWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         // Read once per update rather than per recomposition: it is a binder call, and the factor
         // is a property of the launcher, not of the price that just ticked.
-        val hostRatio = hostDrawRatio(context, id)
-        provideContent { TickerWidgetContent(hostRatio) }
+        val appWidgetId = runCatching { GlanceAppWidgetManager(context).getAppWidgetId(id) }
+            .getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
+        val hostRatio = hostDrawRatio(context, appWidgetId)
+        provideContent { TickerWidgetContent(hostRatio, appWidgetId) }
     }
 
     /**
@@ -79,8 +84,7 @@ class TickerWidget : GlanceAppWidget() {
      * float, another host could write a double. `Bundle.get` would cover both but is deprecated, so
      * both typed getters are tried — each returns its default when the stored type does not match.
      */
-    private fun hostDrawRatio(context: Context, id: GlanceId): Float = runCatching {
-        val appWidgetId = GlanceAppWidgetManager(context).getAppWidgetId(id)
+    private fun hostDrawRatio(context: Context, appWidgetId: Int): Float = runCatching {
         val options = AppWidgetManager.getInstance(context).getAppWidgetOptions(appWidgetId)
             ?: return@runCatching 1f
         if (!options.containsKey(OPTION_HOST_DRAW_RATIO)) return@runCatching 1f
@@ -99,9 +103,16 @@ class TickerWidget : GlanceAppWidget() {
 }
 
 @Composable
-private fun TickerWidgetContent(hostRatio: Float) {
+private fun TickerWidgetContent(hostRatio: Float, appWidgetId: Int) {
     val context = LocalContext.current
-    val model = currentState(TickerWidget.MODEL)?.let { decodeModel(it) }
+    val stored = currentState(TickerWidget.MODEL)?.let { decodeModel(it) }
+    val model = if (stored?.marketKey?.exchange == ExchangeId.BINGX) {
+        val bingxModels = remember { glanceRefresher()?.bingxModels }
+        val live = bingxModels?.collectAsState()?.value?.get(appWidgetId)
+        stored.forDisplay(live)
+    } else {
+        stored
+    }
     val backgroundArgb = model?.backgroundArgb ?: TGColors.SURFACE.toInt()
     val background = ColorProvider(Color(backgroundArgb))
     // The user may have picked yellow: what the widget writes on it is decided by contrast, not by
@@ -117,7 +128,6 @@ private fun TickerWidgetContent(hostRatio: Float) {
         .roundedCorners()
 
     if (model == null) {
-        val appWidgetId = GlanceAppWidgetManager(context).getAppWidgetId(LocalGlanceId.current)
         Box(
             modifier = root
                 .clickable(actionStartActivity(configureIntent(context, appWidgetId)))

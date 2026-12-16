@@ -2,6 +2,10 @@ package com.neatcode.tabgreater.core.live
 
 import com.neatcode.tabgreater.core.data.APP_SCOPE
 import com.neatcode.tabgreater.core.data.PINNED_KEYS
+import com.neatcode.tabgreater.core.exchange.ExchangeRegistry
+import com.neatcode.tabgreater.core.exchange.bingx.BingxAdapter
+import com.neatcode.tabgreater.core.exchange.bingx.BingxHistoryDownloader
+import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.MarketKey
 import kotlinx.coroutines.flow.Flow
 import org.koin.android.ext.koin.androidContext
@@ -32,5 +36,9 @@ val liveModule = module {
     single<Flow<Set<MarketKey>>>(PINNED_KEYS) {
         (getOrNull<WidgetRefresher>() ?: NoWidgets).observeWidgetKeys()
     }
+    single { get<ExchangeRegistry>()[ExchangeId.BINGX] as BingxAdapter }
+    single { BingxHistoryScheduler(androidContext(), get(), get(), get()) }
+    single { BingxHistoryDownloader(get()) }
+    workerOf(::BingxHistoryWorker)
     workerOf(::WidgetRefreshWorker)
 }

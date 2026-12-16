@@ -97,7 +97,7 @@ fun TickerSearchScreen(
             onBack()
         }
     }
-    LaunchedEffect(state.query, state.instrumentKind, state.source) {
+    LaunchedEffect(state.query, state.instrumentKind, state.source, state.tradFi) {
         resultsListState.scrollToItem(0)
     }
     LaunchedEffect(
@@ -148,10 +148,12 @@ fun TickerSearchScreen(
             source = state.source,
             onKindSelected = viewModel::onInstrumentKindChange,
             onSourceSelected = viewModel::onSourceChange,
+            tradFi = state.tradFi,
+            onTradFiSelected = viewModel::onTradFiChange,
         )
 
         // Quick-add chips only make sense as a starting point; once the user types they are noise.
-        if (state.query.isEmpty() && state.instrumentKind == null && state.source == null) {
+        if (state.query.isEmpty() && state.instrumentKind == null && state.source == null && state.tradFi == null) {
             PopularPairsRow(
                 pairs = state.popularPairs,
                 onPairClick = { pair -> textFieldState.setTextAndPlaceCursorAtEnd(pair) },
@@ -231,7 +233,7 @@ fun TickerSearchScreen(
 internal fun TickerSearchUiState.emptyMessage(): Int = when {
     pageError && !pending -> R.string.search_failed
     loading -> R.string.search_loading
-    query.isNotBlank() || instrumentKind != null || source != null -> R.string.search_no_match
+    query.isNotBlank() || instrumentKind != null || source != null || tradFi != null -> R.string.search_no_match
     else -> R.string.search_hint
 }
 
@@ -310,7 +312,9 @@ private fun MarketRow(
                 listOfNotNull(market.instrumentKind.label, market.outcomeSide)
                     .joinToString(" · ")
             } else {
-                market.contextLabel()
+                val entry = TradFi.entry(market.key)
+                if (entry == null || entry.name == market.displayLabel()) market.contextLabel()
+                else "${market.instrumentKind.label} · ${entry.name}"
             }
             Text(
                 text = details,

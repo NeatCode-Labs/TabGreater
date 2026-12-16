@@ -1,6 +1,7 @@
 package com.neatcode.tabgreater.ui.chart
 
 import androidx.compose.runtime.Immutable
+import com.neatcode.tabgreater.core.exchange.bingx.BingxTradingPause
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.PriceFormat
@@ -42,6 +43,7 @@ data class ChartUiState(
     val canStar: Boolean = false,
     val shrinkZeros: Boolean = true,
     val settings: ChartSettings = ChartSettings.DEFAULT,
+    val tradingPause: BingxTradingPause? = null,
 )
 
 /** One-shot messages the chart screen shows in its snackbar; see `ChartViewModel.toggleStar`. */

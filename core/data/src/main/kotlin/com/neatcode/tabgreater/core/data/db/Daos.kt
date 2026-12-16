@@ -193,7 +193,8 @@ interface MarketDao {
               :pairSearch = 1 AND (
                 instr(upper(display_name), :pairDisplayPrefix) = 1
                 OR (
-                  (:exactBase = '' OR base = :exactBase OR underlying = :exactBase OR upper(native_symbol) = :exactBase)
+                  (:exactBase = '' OR base = :exactBase OR underlying = :exactBase OR upper(native_symbol) = :exactBase
+                    OR (exchange = 'bingx' AND :quotePrefix = '' AND (underlying || quote) = :exactBase))
                   AND instr(quote, :quotePrefix) = 1
                 )
               )
@@ -201,7 +202,8 @@ interface MarketDao {
             OR (
               :hasSlash = 0 AND :compactPrefix != ''
               AND (base LIKE :compactPrefix || '%' OR quote LIKE :compactPrefix || '%'
-                OR underlying LIKE :compactPrefix || '%' OR (base || quote) LIKE :compactQuery || '%')
+                OR underlying LIKE :compactPrefix || '%' OR (base || quote) LIKE :compactQuery || '%'
+                OR (exchange = 'bingx' AND (underlying || quote) LIKE :compactQuery || '%'))
             )
             OR (
               :pairSearch = 0 AND (

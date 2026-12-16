@@ -27,9 +27,9 @@ Two product flavours share the same code and package name and differ only in wha
 | Module | Contents |
 |---|---|
 | `:core:model` | pure Kotlin: `MarketKey` (`exchange:BASE/QUOTE`), `Market` with its `AssetClass` (crypto or tokenized stock), `Ticker`, `Candle`, watchlist types, design tokens, number formatting, backup codec |
-| `:core:exchange` | `ExchangeAdapter`, REST and WebSocket adapters for six exchanges, public history archives, rate limiting and candle aggregation |
-| `:core:data` | Room (watchlists, markets, candle cache, ticker snapshots), DataStore, shared CoinGecko ranking and local index readings |
-| `:core:live` | live market data (WebSocket fan-in), the widget refresh service and its alarms |
+| `:core:exchange` | `ExchangeAdapter`, market data adapters for seven exchanges, public history archives, rate limiting and candle aggregation |
+| `:core:data` | Room (watchlists, markets, candle cache, ticker snapshots, separate private BingX cache), DataStore, shared CoinGecko ranking and local index readings |
+| `:core:live` | live market data (WebSocket fan-in), BingX history downloads via WorkManager, the widget refresh service and its alarms |
 | `:feature:chart` | the KLineChart WebView bridge |
 | `:widget` | Glance home-screen widget + configuration activity |
 | `:app` | Compose UI, navigation, Koin wiring |
@@ -41,6 +41,16 @@ The chart library (KLineChart 10.0.3, Apache-2.0) is vendored at `app/src/main/a
 `node tools/chart-regression.cjs` runs the vendored engine and production chart host in a headless browser, with a simulated native bridge and all browser network requests blocked. It covers market and period changes, late replies, retries, live updates, drawing restoration, and logarithmic price coordinates. The price-axis cases include markets below or near 1, flat or narrow high-price ranges, and data containing zero. It requires Node.js and Playwright available through normal module resolution (or `NODE_PATH`); `CHART_TEST_CHANNEL=msedge` selects an installed Edge instead of Playwright's Chromium. These are development-only prerequisites, not Android build dependencies.
 
 Also check the signed APK on an emulator: load one market online, enable airplane mode, open another market in the same process, return to the first market, then restore connectivity and retry. Separately load a chart online and change its interval after disabling connectivity (interval controls are disabled once the chart becomes unavailable). Neither the outgoing candles nor their price axis should appear under the new target's header while loading or unavailable. Repeat using Back/watchlist navigation and a chart deep link. A cold offline restart separately verifies the watchlist's `Cached` label; a warm resume within ten minutes does not by itself turn a recently confirmed price into `Cached`.
+
+### BingX watchlist checks
+
+Run the BingX adapter, downloader and worker unit tests before exercising the app. On Android,
+`BingxCacheRoomTest` verifies upgrades, storage limits and all nine intervals across a simulated
+trading break and process restart. `BingxPausedChartTest` covers the chart and its return to live
+data. Both use local responses. For a live check, use an eligible personal account and a disposable
+watchlist. Verify that a watched pair downloads while its chart is closed, that the global switch
+cancels downloads and that a trading break does not create synthetic bars. Respect any retry time
+returned by the provider. Android may defer a scheduled job until network and battery conditions allow.
 
 ## Release
 

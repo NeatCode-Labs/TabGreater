@@ -74,16 +74,21 @@ class SettingsViewModel(
     val events: Flow<SettingsEvent> = eventChannel.receiveAsFlow()
 
     val uiState: StateFlow<SettingsUiState> = combine(
-        combine(settings.shrinkZeros, settings.watchlistRefreshMs, settings.themeMode, ::Triple),
+        combine(settings.shrinkZeros, settings.watchlistRefreshMs, settings.themeMode, settings.bingxHistoryEnabled) {
+            shrinkZeros, refreshMs, themeMode, bingxHistoryEnabled ->
+            SettingsUiState(
+                themeMode = themeMode,
+                shrinkZeros = shrinkZeros,
+                watchlistRefreshMs = refreshMs,
+                bingxHistoryEnabled = bingxHistoryEnabled,
+            )
+        },
         busy,
         pendingImport,
         liveSettings.values,
         combine(diagnostics, batteryAllowlisted) { diag, allowlisted -> diag to allowlisted },
-    ) { (shrinkZeros, refreshMs, themeMode), isBusy, pending, live, (diag, allowlisted) ->
-        SettingsUiState(
-            themeMode = themeMode,
-            shrinkZeros = shrinkZeros,
-            watchlistRefreshMs = refreshMs,
+    ) { display, isBusy, pending, live, (diag, allowlisted) ->
+        display.copy(
             busy = isBusy,
             pendingImport = pending,
             live = live,
@@ -98,6 +103,10 @@ class SettingsViewModel(
 
     fun setShrinkZeros(enabled: Boolean) {
         viewModelScope.launch { settings.setShrinkZeros(enabled) }
+    }
+
+    fun setBingxHistoryEnabled(enabled: Boolean) {
+        viewModelScope.launch { settings.setBingxHistoryEnabled(enabled) }
     }
 
     /** Redraw cadence of the watchlist grid and the chart header; no service involved. */

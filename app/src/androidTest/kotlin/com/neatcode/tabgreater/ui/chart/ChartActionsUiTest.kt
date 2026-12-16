@@ -16,6 +16,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -28,6 +30,10 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
+import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
+import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.feature.chart.ChartAvailability
+import com.neatcode.tabgreater.feature.chart.ChartTarget
 import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.Timeframe
 import com.neatcode.tabgreater.ui.theme.TG
@@ -40,6 +46,66 @@ import org.junit.Test
 
 class ChartActionsUiTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun bingxPauseOffersACachedIntervalAndPreservesTheRequestedIntervalUntilTapped() {
+        var selected = Timeframe.D1
+        val target = ChartTarget(MarketKey("bingx:PERP_DXY/USDT"), selected)
+        val pause = ChartAvailability.Unavailable(
+            target, "Paused", retryable = true, retryAfterMs = 900_000L,
+            failureKind = ExchangeFailureKind.RATE_LIMITED,
+        )
+        compose.setContent {
+            TabGreaterTheme {
+                ChartAvailabilityPanel(
+                    state = pause,
+                    availableInterval = { Timeframe.M15 },
+                    onInterval = { selected = it },
+                    onRetry = { error("Do not retry during the pause") },
+                )
+            }
+        }
+        compose.onNodeWithText("BingX has temporarily limited chart history", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(Timeframe.D1, selected) }
+        compose.onNodeWithText("Open cached 15m candles").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(Timeframe.M15, selected) }
+    }
+
+    @Test fun bingxPauseAllowsTogglingDownloadsInACompactPanel() {
+        var enabled by mutableStateOf<Boolean?>(true)
+        val pause = ChartAvailability.Unavailable(
+            ChartTarget(MarketKey("bingx:PERP_DXY/USDT"), Timeframe.D1),
+            "Paused", retryable = true, retryAfterMs = 900_000L,
+            failureKind = ExchangeFailureKind.MARKET_PAUSED,
+        )
+        val reopening = System.currentTimeMillis() + 900_000L
+        compose.setContent {
+            TabGreaterTheme {
+                ChartAvailabilityPanel(
+                    state = pause,
+                    availableInterval = { Timeframe.M15 },
+                    onInterval = {},
+                    onRetry = { error("Do not retry during the pause") },
+                    modifier = Modifier.width(280.dp).height(190.dp),
+                    scheduledOpen = reopening,
+                    bingxHistoryEnabled = enabled,
+                    onBingxHistoryChange = { enabled = it },
+                )
+            }
+        }
+
+        val switch = compose.onNodeWithText("Download BingX history")
+        switch.performScrollTo().assertIsDisplayed().assertIsOn().performClick()
+        switch.assertIsOff()
+        compose.onNodeWithText("Automatic downloads are off", substring = true).assertExists()
+        switch.performScrollTo().performClick().assertIsOn()
+        compose.onNodeWithText("1,440 candles per interval", substring = true).assertExists()
+        compose.onNodeWithText("Scheduled reopening", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("View 15m history").performScrollTo().assertIsDisplayed()
+
+        compose.runOnIdle { enabled = null }
+        switch.assertDoesNotExist()
+    }
 
     @Test fun arrowsPageThroughEveryIntervalAndOnlyATabChangesTheChart() {
         var period by mutableStateOf(Timeframe.M1)

@@ -4,7 +4,7 @@
   <img src="metadata/en-US/images/icon.png" width="120" alt="TabGreater app icon">
 </p>
 
-<h3 align="center">Crypto watchlist with live prices, charts and home-screen widgets. No account, no ads, no tracking.</h3>
+<h3 align="center">Crypto watchlist with live prices, charts and home-screen widgets. No app account, ads or tracking.</h3>
 
 <p align="center">
   <a href="https://github.com/NeatCode-Labs/TabGreater/releases/latest"><img src="https://img.shields.io/github/v/release/NeatCode-Labs/TabGreater?style=flat-square&amp;label=version&amp;color=blue" alt="Latest release"></a>
@@ -30,8 +30,8 @@
 
 TabGreater is a free, open-source Android watchlist for spot pairs, perpetual
 contracts, event outcomes and daily crypto market indices. It shows prices from
-six exchanges on sparkline tiles and opens charts with indicators when history
-is available. Android's foreground service keeps home-screen widgets up to date
+seven exchanges on sparkline tiles. Open a chart to see
+indicators where history is available. Android's foreground service keeps home-screen widgets up to date
 and may show a service notice, depending on the Android version and settings.
 Your phone fetches market data directly from the exchanges and CoinGecko.
 TabGreater has no backend, account or tracking.
@@ -46,8 +46,8 @@ TabGreater has no backend, account or tracking.
   Change); drag to reorder, long-press for colour stripes, move and delete;
   JSON export and import.
 - **Live prices** — WebSocket streams while the app is open on Binance,
-  Gate.io, Hyperliquid, Kraken and KuCoin. MEXC prices are polled over REST.
-  Tiles can show saved candle history while new data is loading.
+  Gate.io, Hyperliquid, Kraken, KuCoin and BingX. MEXC prices are polled over REST.
+  Most tiles can show saved candle history while new data is loading.
   After an import, empty tiles show **Loading** while the first price request
   is in progress. Each exchange can finish independently. Tap the header icon
   for details or hold it for its label. **Retry** is available for stale
@@ -55,7 +55,7 @@ TabGreater has no backend, account or tracking.
 - **Exchange charts** — candles / hollow / OHLC / area, timeframes 1 m … 1 M, eleven
   indicators (MA, EMA, BOLL, SAR, VOL, MACD, RSI, KDJ, CCI, DMI, OBV),
   log / auto scale and fullscreen. Swipe the interval strip or tap its arrows
-  to reveal more intervals. Tap **Share** to share a PNG or save it to your
+  to reveal more intervals. On sources other than BingX, tap **Share** to share a PNG or save it to your
   gallery (choose a location on Android 8 and 9). Pan left or open **Chart type and
   history** to see how much has loaded. **Go to start** loads older daily,
   weekly or monthly bars in bounded batches. On intraday charts, **Earlier**
@@ -111,8 +111,39 @@ TabGreater has no backend, account or tracking.
   tokens are one tap away when you add a pair (ranking from CoinGecko,
   refreshed daily).
 - **Market search** — browse by name, symbol, instrument type and source in "+ Add pair" and widget setup. Scroll for more results.
+- **TradFi** — in **Add pair**, choose **TradFi** to browse selected indices,
+  forex pairs, commodities and Treasury yields. Type and source filters still apply.
+  To follow the dollar index, search for `DXY` or open **TradFi → Indices**. The result
+  `DXY/USDT.P` is a BingX perpetual contract. Its price can differ from the
+  underlying US Dollar Index. Trading breaks can leave gaps in the chart.
+  **Paused** means the venue has suspended trading for that contract.
+  During a break BingX can reject requests even for earlier candles. The
+  chart shows candles already loaded for that contract and interval, marked
+  **Trading paused**. If only another interval is available, tap **View**
+  to open it. The chart can recover candles from the local cache after
+  a restart. If no candles are available, it shows the scheduled reopening
+  time when BingX provides one. The last price may be stale. When offline or
+  temporarily rate-limited, you can still view saved candles marked
+  **Cached history** with the opening time of the last candle.
+- **Download BingX history** — enabled by default for pairs on any watchlist.
+  The app prepares all nine chart intervals in the background, including those
+  you have never opened. It saves up to 1,440 candles per interval and requests
+  recent changes on later passes. It checks the trading schedule and queues
+  paused pairs for reopening. Android may delay the work while offline or to
+  save battery. Mobile data may be used. To stop automatic downloads for all
+  BingX pairs, use **Settings → Watchlists → Download BingX history** or the
+  switch on an empty paused chart. Charts and tiles still load when viewed.
+- **BingX data** — the five contracts are available by default. Search runs
+  locally. When you follow a BingX contract or open its chart, your phone
+  requests prices directly from BingX without sending credentials. Use these
+  contracts only for personal use with an eligible BingX account. TabGreater
+  keeps live quotes in memory and caches up to 1,440 candles per contract and
+  interval in the private Android cache directory. This cache is excluded
+  from backups and exports. Android may reclaim it, and you can clear it in
+  Android app settings. Chart image export is unavailable for BingX.
 - **Sources** — Binance spot and USDⓈ-M USDT perpetuals, Gate.io, Kraken,
   KuCoin and MEXC spot markets, plus Hyperliquid spot, perpetual and outcome markets.
+  BingX adds five USDT index perpetuals.
 - **Display** — use Dark (default), Light, or System in Settings → Display → Theme.
   The full chart follows the selected theme. Use Watchlist refresh rate in the same section
   to set how often watchlist prices and mini-charts redraw.
@@ -170,14 +201,14 @@ the app walks you through it.
 
 ## Privacy and safety
 
-- **Nothing collected** — no account, no analytics, no crash reporting, no ads,
-  no server.
+- **No app account** — TabGreater runs without a backend, analytics, crash
+  reporting or ads. Individual sources have their own eligibility terms.
 - **Direct connections** — prices come straight from each exchange's public
   API, so your IP address and the pairs you watch are visible to the exchanges
   you use, under their terms. All connections are HTTPS / WSS.
-- **Local data** — watchlists, settings and the candle cache stay on the
-  device (and in your Android backup, if enabled). Exports go only where you
-  point the system file picker.
+- **Local data** — watchlists, settings and drawings may be included in Android
+  backup. The private BingX candle cache stays on the device and is excluded
+  from backups and exports. You choose where to save exported files.
 - **No keys, no trades** — the app never asks for exchange API keys and
   cannot place orders.
 

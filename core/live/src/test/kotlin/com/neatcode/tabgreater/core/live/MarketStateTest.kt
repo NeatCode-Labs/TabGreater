@@ -32,6 +32,19 @@ class MarketStateTest {
         assertEquals(PriceFreshness.OLD, received.copy(confirmedAtEpochMs = day - 1L).aged(20L).freshness)
     }
 
+    @Test fun `repeated last price from a paused market stays old even with a current stream timestamp`() {
+        val quote = Ticker(MarketKey("bingx:PERP_DXY/USDT"), 101.0, timestamp = 2_000L,
+            tradingPaused = true, confirmsPrice = false)
+        val state = MarketState(quote, confirmedAtElapsedMs = 20L, confirmedAtEpochMs = 2_000L)
+        assertEquals(PriceFreshness.OLD, state.aged(21L).freshness)
+    }
+
+    @Test fun `old BingX statistics do not become fresh on receipt`() {
+        val old = Ticker(MarketKey("bingx:PERP_DXY/USDT"), 101.0, timestamp = 1_000_000L)
+        val state = MarketState(old, confirmedAtElapsedMs = 10L, confirmedAtEpochMs = 1_700_000L)
+        assertEquals(PriceFreshness.OLD, state.aged(10L).freshness)
+    }
+
     @Test fun `reading an old Hyperliquid execution does not make its price fresh`() {
         val oldTrade = Ticker(MarketKey("hyperliquid:PERP_BTC/USD"), 75.0, timestamp = 1_000_000L)
         val received = MarketState(oldTrade, confirmedAtElapsedMs = 8_000L, confirmedAtEpochMs = 1_590_000L)

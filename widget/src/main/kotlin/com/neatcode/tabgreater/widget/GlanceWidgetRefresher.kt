@@ -9,10 +9,13 @@ import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.appwidget.updateAll
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import com.neatcode.tabgreater.core.data.db.TickerSnapshotDao
+import com.neatcode.tabgreater.core.data.repo.HistoryState
 import com.neatcode.tabgreater.core.data.repo.MarketRepository
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
 import com.neatcode.tabgreater.core.live.MarketDataRepository
+import com.neatcode.tabgreater.core.live.PriceFreshness
 import com.neatcode.tabgreater.core.live.WidgetRefresher
+import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.Market
@@ -21,19 +24,23 @@ import com.neatcode.tabgreater.core.model.Ticker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * The `:widget` side of the [WidgetRefresher] seam: it turns the newest ticker into a
- * [WidgetRenderModel], writes it into each widget's Glance state and asks Glance to repaint.
+ * [WidgetRenderModel] and asks Glance to repaint. The rendered BingX model stays in memory.
+ * Its Glance state contains only the static placeholder.
  *
- * Two rules make a 2-second cadence affordable:
- * the refresher never hits the network itself — it reads whichever of [MarketDataRepository.latest]
- * and the persisted Room snapshot is authoritative ([TickerResolver]) — and it only
- * re-reads the candle cache when `includeSparklines` is set, keeping the previous points otherwise.
+ * The refresher is cache-only. [TickerResolver] picks the authoritative ticker, and when only
+ * a price repaint is requested, regular pairs keep their previous candle points. BingX reads
+ * its current candle window from the local cache.
  *
  * Everything it does is reconciled against the widgets the host actually owns ([BoundWidgetIds]),
  * so a configuration left behind by a force-stop or a device restore is dropped instead of keeping
@@ -50,6 +57,9 @@ class GlanceWidgetRefresher internal constructor(
 ) : WidgetRefresher {
 
     private val tickers = TickerResolver(marketData, snapshots)
+    private val renderLock = Mutex()
+    private val memoryModels = MutableStateFlow<Map<Int, WidgetRenderModel>>(emptyMap())
+    internal val bingxModels = memoryModels.asStateFlow()
 
     /**
      * Bumped whenever the host says the widget set may have changed (`onUpdate`, `onDeleted`,
@@ -60,17 +70,15 @@ class GlanceWidgetRefresher internal constructor(
 
     /** Re-runs the bound-id reconciliation for every current collector of [observeWidgetKeys]. */
     fun notifyWidgetsChanged() {
-        revision.value++
+        revision.update { it + 1 }
     }
 
     override fun observeWidgetKeys(): Flow<Set<MarketKey>> =
-        combine(configs.observeAll(), revision) { stored, _ -> stored }
-            .map { stored ->
-                reconcileConfigs(stored, boundIds.current())
-                    .values
-                    .mapTo(LinkedHashSet()) { it.key }
-            }
-            .distinctUntilChanged()
+        combine(configs.observeAll(), revision) { stored, _ ->
+            reconcileConfigs(stored, boundIds.current())
+                .values
+                .mapTo(LinkedHashSet()) { it.key }
+        }.distinctUntilChanged()
 
     override suspend fun refreshAll(includeSparklines: Boolean): Int =
         refreshAll(includeSparklines, force = false)
@@ -81,27 +89,26 @@ class GlanceWidgetRefresher internal constructor(
      *   the default and skips the Binder round trip when nothing moved.
      * @return how many widgets were actually repainted.
      */
-    suspend fun refreshAll(includeSparklines: Boolean, force: Boolean): Int {
+    suspend fun refreshAll(includeSparklines: Boolean, force: Boolean): Int = renderLock.withLock {
         val stored = configs.observeAll().first()
-        if (stored.isEmpty()) return 0
         val live = reconcileConfigs(stored, boundIds.current())
         dropOrphans(stored.keys - live.keys)
-        if (live.isEmpty()) return 0
+        if (live.isEmpty()) return@withLock 0
 
         val manager = GlanceAppWidgetManager(context)
         val glanceIds = runCatching { manager.getGlanceIds(TickerWidget::class.java) }
             .getOrElse { e ->
                 Log.w(TAG, "cannot enumerate widgets", e)
-                return 0
+                return@withLock 0
             }
         var painted = 0
         for (glanceId in glanceIds) {
             val appWidgetId = manager.getAppWidgetId(glanceId)
             val config = live[appWidgetId] ?: continue
-            if (writeState(glanceId, config, includeSparklines, force)) painted++
+            if (writeState(appWidgetId, glanceId, config, includeSparklines, force)) painted++
         }
         if (painted > 0) TickerWidget().updateAll(context)
-        return painted
+        painted
     }
 
     /**
@@ -109,15 +116,22 @@ class GlanceWidgetRefresher internal constructor(
      * point the widget may not be enumerable yet, so a failure here is expected and harmless
      * (the provider's `onUpdate` paints it moments later).
      */
-    suspend fun refreshOne(appWidgetId: Int, includeSparklines: Boolean) {
-        val config = configs.get(appWidgetId) ?: return
+    suspend fun refreshOne(appWidgetId: Int, includeSparklines: Boolean) = renderLock.withLock {
+        val config = configs.get(appWidgetId) ?: return@withLock
         val manager = GlanceAppWidgetManager(context)
         val glanceId = runCatching { manager.getGlanceIdBy(appWidgetId) }.getOrElse { e ->
             Log.w(TAG, "widget $appWidgetId not bound yet", e)
-            return
+            return@withLock
         }
-        if (writeState(glanceId, config, includeSparklines, force = false)) {
+        if (writeState(appWidgetId, glanceId, config, includeSparklines, force = false)) {
             TickerWidget().update(context, glanceId)
+        }
+    }
+
+    internal suspend fun deleteConfigs(appWidgetIds: IntArray) = renderLock.withLock {
+        for (id in appWidgetIds) {
+            forgetModel(id)
+            configs.remove(id)
         }
     }
 
@@ -138,16 +152,21 @@ class GlanceWidgetRefresher internal constructor(
     /** Configurations whose widget no longer exists; keeping them keeps the live service resident. */
     private suspend fun dropOrphans(orphans: Set<Int>) {
         if (orphans.isEmpty()) return
-        for (id in orphans) runCatching { configs.remove(id) }
+        for (id in orphans) {
+            forgetModel(id)
+            runCatching { configs.remove(id) }
+        }
         Log.i(TAG, "dropped ${orphans.size} orphaned widget config(s)")
     }
 
     private suspend fun writeState(
+        appWidgetId: Int,
         glanceId: GlanceId,
         config: WidgetConfig,
         includeSparklines: Boolean,
         force: Boolean,
     ): Boolean {
+        val bingx = config.key.exchange == ExchangeId.BINGX
         val previous = previousModel(glanceId)
         val ticker = tickers.resolve(config.key)
         val market = marketFor(config.key)
@@ -156,7 +175,12 @@ class GlanceWidgetRefresher internal constructor(
         // ticker carries none (Kraken over REST), and the widget itself decides whether to draw.
         val period = MarketIndex.chartPeriod(config.key, SparkPeriod.HOURS_24)
         val history = sparklines.cached(config.key, period)
-        val spark = if (includeSparklines || period != SparkPeriod.HOURS_24) history.points.toList() else previous?.spark.orEmpty()
+        val spark = if (bingx || includeSparklines || period != SparkPeriod.HOURS_24) {
+            history.points.toList()
+        } else {
+            previous?.spark.orEmpty()
+        }
+        val priceState = marketData.currentState(config.key)
         val model = WidgetModelFactory.build(
             config = config,
             ticker = ticker,
@@ -164,20 +188,34 @@ class GlanceWidgetRefresher internal constructor(
             market = market,
             spark = spark,
             now = System.currentTimeMillis(),
-            confirmedAtEpochMs = marketData.currentState(config.key)?.confirmedAtEpochMs,
-            isStale = marketData.currentState(config.key)?.freshness != com.neatcode.tabgreater.core.live.PriceFreshness.CURRENT,
-            historyAnchor = history.takeIf { it.history == com.neatcode.tabgreater.core.data.repo.HistoryState.VERIFIED }?.firstClose,
+            confirmedAtEpochMs = priceState?.confirmedAtEpochMs,
+            isStale = priceState?.freshness != PriceFreshness.CURRENT,
+            historyAnchor = history.takeIf { it.history == HistoryState.VERIFIED }?.firstClose,
         )
-        if (model == previous && !force) return false
-        return try {
-            updateAppWidgetState(context, glanceId) { it[TickerWidget.MODEL] = WidgetJson.format.encodeToString(model) }
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "widget state write failed", e)
-            false
+        val toStore = model.forGlanceStorage()
+        val storageChanged = toStore != previous
+        if (storageChanged) {
+            try {
+                updateAppWidgetState(context, glanceId) { it[TickerWidget.MODEL] = WidgetJson.format.encodeToString(toStore) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "widget state write failed", e)
+                return false
+            }
         }
+        val liveChanged = if (bingx && (model.hasData || model.hasSparkline)) {
+            memoryModels.getAndUpdate { it + (appWidgetId to model) }[appWidgetId] != model
+        } else {
+            forgetModel(appWidgetId)
+        }
+        return force || storageChanged || liveChanged
+    }
+
+    private fun forgetModel(appWidgetId: Int): Boolean {
+        if (memoryModels.getAndUpdate { it - appWidgetId }[appWidgetId] == null) return false
+        SparklineCache.forget(appWidgetId)
+        return true
     }
 
     private suspend fun loadSpark(key: MarketKey): List<Float> =

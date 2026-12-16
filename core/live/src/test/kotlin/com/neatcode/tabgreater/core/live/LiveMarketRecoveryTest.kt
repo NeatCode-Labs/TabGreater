@@ -14,6 +14,7 @@ import org.junit.Test
 class LiveMarketRecoveryTest {
     private val key = MarketKey("binance:BTC/EUR")
     private val other = MarketKey("binance:ETH/EUR")
+    private val dxy = MarketKey("bingx:PERP_DXY/USDT")
     private val instrument = Market(key, "BTCEUR", 2)
     private fun price(value: Double, time: Long = 100) = Ticker(key, value, timestamp = time)
     private class Dao : TickerSnapshotDao {
@@ -30,8 +31,7 @@ class LiveMarketRecoveryTest {
         override suspend fun distinctKeys() = rows.value.keys.toList()
         override suspend fun deleteByKeys(keys: List<String>) { rows.value -= keys.toSet() }
     }
-    private class Adapter : ExchangeAdapter {
-        override val id = ExchangeId.BINANCE
+    private class Adapter(override val id: ExchangeId = ExchangeId.BINANCE) : ExchangeAdapter {
         override val nativeTimeframes = Timeframe.entries.toSet()
         val stream = MutableSharedFlow<Ticker>(extraBufferCapacity = 8)
         var response: suspend (List<Market>) -> List<Ticker> = { emptyList() }
@@ -49,7 +49,7 @@ class LiveMarketRecoveryTest {
         override fun watchKlines(market: Market, timeframe: Timeframe) = emptyFlow<Candle>()
     }
     private fun TestScope.repo(dao: Dao, adapter: Adapter): LiveMarketDataRepository {
-        val catalogue = listOf(instrument, Market(other, "ETHEUR", 2))
+        val catalogue = listOf(instrument, Market(other, "ETHEUR", 2), Market(dxy, "NCSIDXY2USD-USDT", 2))
         val markets = object : MarketRepository {
             override suspend fun refreshMarkets(exchange: ExchangeId, force: Boolean) = Result.success(Unit)
             override suspend fun refreshAll(force: Boolean) = Unit
@@ -62,6 +62,22 @@ class LiveMarketRecoveryTest {
         return LiveMarketDataRepository(dao, markets, ExchangeRegistry(listOf(adapter)), backgroundScope,
             elapsed = { testScheduler.currentTime }, epoch = { 1_800_000_000_000L + testScheduler.currentTime })
     }
+    @Test fun `BingX REST and stream prices never enter Room`() = runTest {
+        val dao = Dao()
+        val first = Ticker(dxy, 101.0, timestamp = 1_800_000_000_000L)
+        val adapter = Adapter(ExchangeId.BINGX).apply { response = { listOf(first) } }
+        val repo = repo(dao, adapter)
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { repo.observeTickers(setOf(dxy)).collect() }
+        runCurrent(); advanceTimeBy(301); runCurrent()
+        assertEquals(101.0, repo.latest.value.getValue(dxy).last, 0.0)
+        assertTrue(dao.rows.value.isEmpty())
+        adapter.stream.emit(first.copy(last = 102.0, timestamp = first.timestamp + 1))
+        runCurrent()
+        assertEquals(102.0, repo.latest.value.getValue(dxy).last, 0.0)
+        assertTrue(dao.rows.value.isEmpty())
+        job.cancelAndJoin()
+    }
+
     @Test fun `REST accepted without an observer supersedes a future-dated disk snapshot`() = runTest {
         val dao = Dao()
         dao.upsert(price(1.0, Long.MAX_VALUE).toSnapshotEntity())

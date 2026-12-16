@@ -145,6 +145,30 @@ class RoomSparklineRepositoryTest {
         assertEquals(1.5, emissions.first().lastClose!!, 0.0)
     }
 
+    @Test
+    fun `BingX tiles restore the private cache without writing a second copy to the main database`() = runTest {
+        val dxy = MarketKey("bingx:PERP_DXY/USDT")
+        markets.publish(market(dxy.value))
+        val now = System.currentTimeMillis()
+        val adapter = RecordingAdapter(ExchangeId.BINGX, ohlcv = listOf(
+            candle(now - PERIOD.timeframe.millis, 101.0), candle(now, 102.0),
+        ))
+        val privateDao = FakeCandleDao()
+        val exchanges = ExchangeRegistry(listOf(adapter))
+        fun fresh() = RoomSparklineRepository(candleDao, markets, exchanges, bingxDao = privateDao)
+        val repo = fresh()
+        repo.refresh(listOf(dxy), PERIOD)
+        assertEquals(102.0, repo.cached(dxy, PERIOD).lastClose!!, 0.0)
+        // The BingX adapter is the single writer for chart, watchlist and widget candles.
+        privateDao.upsertAll(adapter.fetchOHLCV(market(dxy.value), PERIOD.timeframe, null, 2)
+            .map { it.toEntity(dxy, PERIOD.timeframe) })
+        assertTrue(candleDao.all.isEmpty())
+        val restored = fresh().cached(dxy, PERIOD)
+        assertEquals(102.0, restored.lastClose!!, 0.0)
+        assertEquals(HistoryState.CACHED, restored.history)
+        assertTrue(fresh().cached(dxy, SparkPeriod.DAYS_7).points.isEmpty())
+    }
+
     private fun repository(vararg adapters: ExchangeAdapter) =
         RoomSparklineRepository(candleDao, markets, ExchangeRegistry(adapters.toList()))
 

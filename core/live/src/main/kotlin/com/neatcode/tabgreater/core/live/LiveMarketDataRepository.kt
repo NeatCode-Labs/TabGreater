@@ -312,7 +312,7 @@ class LiveMarketDataRepository(
         val previous = accepted.value[ticker.key]
         if (ticker.key.exchange == ExchangeId.HYPERLIQUID && previous?.ticker != null &&
             ticker.timestamp < previous.ticker.timestamp) return
-        val value = if (!ticker.confirmsPrice && previous?.ticker != null)
+        val value = if (!ticker.confirmsPrice && !ticker.tradingPaused && previous?.ticker != null)
             previous.ticker.copy(bid = ticker.bid, ask = ticker.ask) else ticker
         if (!rest && ticker.confirmsPrice) {
             val previousTime = wsTimes[ticker.key]
@@ -325,7 +325,11 @@ class LiveMarketDataRepository(
             ticker = value,
             confirmedAtElapsedMs = if (ticker.confirmsPrice || rest) elapsed() else previous?.confirmedAtElapsedMs,
             confirmedAtEpochMs = if (ticker.confirmsPrice || rest) epoch() else previous?.confirmedAtEpochMs,
-            failure = if (ticker.confirmsPrice || rest) null else previous?.failure,
+            failure = when {
+                ticker.tradingPaused -> ExchangeFailureKind.MARKET_PAUSED
+                ticker.confirmsPrice || rest -> null
+                else -> previous?.failure
+            },
         ).aged(elapsed())) }
     }
 
@@ -453,7 +457,9 @@ class LiveMarketDataRepository(
         if (tickers.isEmpty()) return
         try {
             writeLock.withLock {
-                val newest = tickers.mapNotNull { live.value[it.key] }.distinctBy { it.key }
+                val newest = tickers.filterNot { it.key.exchange == ExchangeId.BINGX }
+                    .mapNotNull { live.value[it.key] }.distinctBy { it.key }
+                if (newest.isEmpty()) return@withLock
                 snapshotDao.upsertAll(newest.map { it.toSnapshotEntity() })
             }
         } catch (e: CancellationException) {

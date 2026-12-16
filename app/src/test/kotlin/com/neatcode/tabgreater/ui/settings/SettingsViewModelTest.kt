@@ -18,6 +18,7 @@ import com.neatcode.tabgreater.ui.testing.FakeWatchlistRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -84,6 +85,19 @@ class SettingsViewModelTest {
         assertEquals(false, settings.shrinkZerosValue)
         assertEquals(false, viewModel.uiState.value.shrinkZeros)
     }
+
+    @Test
+    fun `BingX history downloads are on by default and can be disabled or re-enabled`() =
+        settingsTest { viewModel ->
+            assertTrue(viewModel.uiState.value.bingxHistoryEnabled)
+            viewModel.setBingxHistoryEnabled(false)
+            assertEquals(false, settings.bingxHistoryEnabled.first())
+            assertEquals(false, viewModel.uiState.value.bingxHistoryEnabled)
+
+            viewModel.setBingxHistoryEnabled(true)
+            assertTrue(settings.bingxHistoryEnabled.first())
+            assertTrue(viewModel.uiState.value.bingxHistoryEnabled)
+        }
 
     @Test
     fun `the defaults are five seconds in the app and five minutes on the home screen`() =

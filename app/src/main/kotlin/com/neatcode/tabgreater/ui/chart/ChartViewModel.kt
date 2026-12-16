@@ -12,6 +12,7 @@ import com.neatcode.tabgreater.core.data.settings.AppSettings
 import com.neatcode.tabgreater.core.data.settings.WatchlistRefreshRates
 import com.neatcode.tabgreater.core.live.MarketDataRepository
 import com.neatcode.tabgreater.core.exchange.binance.BinanceFuturesData
+import com.neatcode.tabgreater.core.exchange.bingx.BingxAdapter
 import com.neatcode.tabgreater.core.model.Limits
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
@@ -79,7 +80,20 @@ class ChartViewModel(
     private val appSettings: AppSettings,
     val drawingState: StateFlow<DrawingState>,
     private val futures: BinanceFuturesData? = null,
+    private val bingx: BingxAdapter? = null,
 ) : ViewModel() {
+
+    internal fun availableInterval(current: Timeframe) = bingx?.availableInterval(key, current)
+    internal fun cachedHistory(timeframe: Timeframe) = bingx?.observeCachedChart(key, timeframe)
+
+    internal val bingxHistoryEnabledWhileFollowed: Flow<Boolean?> = combine(
+        watchlistRepository.observeAllKeys(),
+        appSettings.bingxHistoryEnabled,
+    ) { keys, enabled -> enabled.takeIf { key in keys } }.distinctUntilChanged()
+
+    internal fun setBingxHistoryEnabled(enabled: Boolean) {
+        viewModelScope.launch { appSettings.setBingxHistoryEnabled(enabled) }
+    }
 
     internal fun futuresMetrics(market: Market) = observeFuturesMetrics(futures, market)
     internal fun openInterestHistory(market: Market, timeframe: Timeframe, oldest: Flow<Long?>, before: Long?) =
@@ -168,8 +182,16 @@ class ChartViewModel(
         currentListFlow,
         chartSettings.settings,
         appSettings.shrinkZeros,
-    ) { (lookup, ticker, spark), list, settings, shrinkZeros ->
-        buildState(lookup, ticker, spark, list, settings, shrinkZeros)
+        bingx?.observePause(key) ?: flowOf(null),
+    ) { (lookup, ticker, spark), list, settings, shrinkZeros, pause ->
+        val state = buildState(lookup, ticker, spark, list, settings, shrinkZeros)
+        if (pause == null && ticker?.tradingPaused != true) state else state.copy(
+            tradingPause = pause,
+            hasTrend = false,
+            changeText = PriceFormat.NO_VALUE,
+            askText = PriceFormat.NO_VALUE,
+            bidText = PriceFormat.NO_VALUE,
+        )
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),

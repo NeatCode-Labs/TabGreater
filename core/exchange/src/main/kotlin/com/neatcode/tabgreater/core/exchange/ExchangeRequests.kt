@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-enum class ExchangeFailureKind { TRANSIENT, RATE_LIMITED, FORBIDDEN, REGION_RESTRICTED, INVALID_MARKET, INVALID_RESPONSE, DEFERRED }
+enum class ExchangeFailureKind { TRANSIENT, RATE_LIMITED, FORBIDDEN, REGION_RESTRICTED, INVALID_MARKET, INVALID_RESPONSE, DEFERRED, MARKET_PAUSED }
 
 fun Throwable.exchangeFailureKind(): ExchangeFailureKind = when (this) {
     is ExchangeUnavailableException -> ExchangeFailureKind.REGION_RESTRICTED
@@ -21,7 +21,7 @@ fun Throwable.exchangeFailureKind(): ExchangeFailureKind = when (this) {
 
 fun Throwable.retryDelayMs(): Long = (this as? ExchangeHttpException)?.retryAfterMs ?: 0L
 fun Throwable.canRetryAutomatically(): Boolean = exchangeFailureKind() in setOf(
-    ExchangeFailureKind.TRANSIENT, ExchangeFailureKind.RATE_LIMITED, ExchangeFailureKind.DEFERRED,
+    ExchangeFailureKind.TRANSIENT, ExchangeFailureKind.RATE_LIMITED, ExchangeFailureKind.DEFERRED, ExchangeFailureKind.MARKET_PAUSED,
 )
 
 internal fun httpFailureKind(code: Int): ExchangeFailureKind = when (code) {

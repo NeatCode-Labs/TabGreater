@@ -25,7 +25,7 @@ value class MarketKey(val value: String) {
 
     /** A human label while the full catalogue record is loading. Keep [pair] for protocol identity. */
     val fallbackLabel: String get() = when {
-        exchange == ExchangeId.BINANCE && base.startsWith("PERP_") -> "${base.removePrefix("PERP_")}/$quote.P"
+        (exchange == ExchangeId.BINANCE || exchange == ExchangeId.BINGX) && base.startsWith("PERP_") -> "${base.removePrefix("PERP_")}/$quote.P"
         exchange == ExchangeId.INDICES -> base
         else -> pair
     }

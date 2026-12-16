@@ -756,6 +756,7 @@ class WatchlistViewModel(
             val precision = market?.pricePrecision ?: PriceFormat.fallbackPrecision(numbers.price)
             val chartDays = if (index != null) MarketIndex.chartDays(spark?.points?.size ?: 0) else null
             val status = when {
+                marketState?.failure == ExchangeFailureKind.MARKET_PAUSED || ticker?.tradingPaused == true -> "Paused"
                 ended -> "Ended"
                 market?.active == false -> "Inactive"
                 marketState?.loadingFirstPrice == true -> "Loading"
@@ -914,6 +915,7 @@ private fun priceIssues(inputs: TileInputs, refresh: RefreshUi, now: Long): List
         val cardMarket = inputs.markets[item.key]
         if (cardMarket?.market?.let { !it.active || it.dailyContractEnded(now) } == true) return@mapNotNull null
         val state = inputs.tickers[item.key]
+        if (state?.failure == ExchangeFailureKind.MARKET_PAUSED || state?.ticker?.tradingPaused == true) return@mapNotNull null
         val marker = refresh.failedAtConfirmation[item.key]
         val failedRetry = marker != null &&
             (state == null || !hasConfirmationAfterFailure(item.key, state, marker))

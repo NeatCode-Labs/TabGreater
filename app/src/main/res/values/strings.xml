@@ -106,7 +106,7 @@
     <string name="settings_import">Import watchlists</string>
     <string name="settings_import_sub">Restore lists from a JSON file</string>
     <string name="settings_about_title">TabGreater</string>
-    <string name="settings_about_sub">Version %1$s · GPL-3.0-or-later · 6 exchanges\nAbout, data sources, disclaimer, licences</string>
+    <string name="settings_about_sub">Version %1$s · GPL-3.0-or-later · 7 exchanges\nAbout, data sources, disclaimer, licences</string>
     <string name="settings_website_title">Website</string>
     <string name="settings_website_sub">tabgreater.com</string>
     <string name="settings_source_title">Source code</string>
@@ -114,10 +114,10 @@
 
     <!-- About screen -->
     <string name="about_title">About TabGreater</string>
-    <string name="about_version">TabGreater %1$s is an open-source watchlist with charts and home-screen widgets. Track spot markets from Binance, Gate.io, Hyperliquid, Kraken, KuCoin and MEXC, plus Binance USDT perpetuals, Hyperliquid perpetuals and event outcomes, and eight daily crypto market indices.</string>
+    <string name="about_version">TabGreater %1$s is an open-source watchlist with charts and home-screen widgets. Track spot markets from Binance, Gate.io, Hyperliquid, Kraken, KuCoin and MEXC, plus perpetuals from Binance, BingX and Hyperliquid, Hyperliquid event outcomes and eight daily crypto market indices. Use TradFi to find indices, forex, commodities and Treasury yields.</string>
     <string name="about_independent">TabGreater is an independent open-source project by NeatCode Labs, released under the GNU General Public License v3.0 or later: you may use, study, share and improve it, and anyone who distributes a modified version must publish their source under the same licence and keep this notice. It is not affiliated with, endorsed by or sponsored by any exchange. Exchange names are trademarks of their respective owners.</string>
     <string name="about_data_title">Data sources &amp; privacy</string>
-    <string name="about_data_body">Your device requests market data directly from exchanges and their public archives. Each source can see your IP address and the markets you request. Popular pairs and daily indices use the same public CoinGecko ranking of the top 125 assets by USD market cap, requested at most once every 24 hours. TabGreater calculates the indices and stores their history on your device.\n\nTabGreater has no backend, accounts or analytics. Watchlists, settings and drawings stay on your device and may be included in Android backup. You choose where to save or share chart images and watchlist exports.</string>
+    <string name="about_data_body">Your device requests market data directly from exchanges and their public archives. Each source can see your IP address and the markets you request. Popular pairs and daily indices use the same public CoinGecko ranking of the top 125 assets by USD market cap, requested at most once every 24 hours. TabGreater calculates the indices and stores their history on your device.\n\nUse BingX index perpetuals only for personal use with an eligible BingX account. Your device requests quotes and candles directly from BingX without sending credentials. By default, TabGreater saves up to 1,440 candles per interval for watched BingX pairs in the background. This may use mobile data. Turn off Download BingX history in Settings under Watchlists to stop these downloads. The cache is excluded from Android backup and exports. Live quotes stay in memory. Chart image export is unavailable for this source.\n\nTabGreater has no backend, accounts or analytics. Watchlists, settings and drawings stay on your device and may be included in Android backup. You choose where to save or share chart images and watchlist exports.</string>
     <string name="about_disclaimer_title">Disclaimer</string>
     <string name="about_disclaimer_body">Prices are indicative and may be delayed, incomplete or wrong. TabGreater executes no trades, holds no API keys and gives no financial advice. Use it at your own risk.</string>
     <string name="about_thirdparty_title">Third-party software</string>

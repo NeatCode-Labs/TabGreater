@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -100,6 +101,18 @@ class TickerResolverTest {
         assertEquals(3.125, resolved?.changePct24h)
     }
 
+    @Test
+    fun `BingX reads the in-process ticker and never queries the snapshot cache`() = runTest {
+        val bingxKey = MarketKey("bingx:PERP_DXY/USDT")
+        val live = Ticker(bingxKey, last = 103.15, timestamp = 1_000L)
+        val staleRoomRow = row(last = 104.0, timestamp = 2_000L).copy(marketKey = bingxKey.value)
+        val snapshots = FakeSnapshots(staleRoomRow)
+
+        assertEquals(live, TickerResolver(FakeMarketData(mapOf(bingxKey to live)), snapshots).resolve(bingxKey))
+        assertNull(TickerResolver(FakeMarketData(emptyMap()), snapshots).resolve(bingxKey))
+        assertTrue(snapshots.readKeys.isEmpty())
+    }
+
     private fun ticker(last: Double, timestamp: Long) =
         Ticker(key = key, last = last, timestamp = timestamp)
 
@@ -127,10 +140,13 @@ private class FakeSnapshots(
     private val stored: TickerSnapshotEntity?,
     private val fail: Boolean = false,
 ) : TickerSnapshotDao {
+    val readKeys = mutableListOf<String>()
+
     override fun observeByKeys(keys: List<String>): Flow<List<TickerSnapshotEntity>> =
         flowOf(listOfNotNull(stored))
 
     override suspend fun get(key: String): TickerSnapshotEntity? {
+        readKeys += key
         if (fail) error("database unavailable")
         return stored?.takeIf { it.marketKey == key }
     }

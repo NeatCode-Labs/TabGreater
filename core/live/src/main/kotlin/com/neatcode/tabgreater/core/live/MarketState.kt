@@ -20,6 +20,7 @@ data class MarketState(
 ) {
     fun aged(now: Long): MarketState = copy(freshness = when {
         ticker == null -> PriceFreshness.MISSING
+        ticker.tradingPaused || failure == ExchangeFailureKind.MARKET_PAUSED -> PriceFreshness.OLD
         confirmedAtElapsedMs == null -> PriceFreshness.CACHED
         ticker.key.exchange == ExchangeId.INDICES -> {
             val oldAtReceipt = (confirmedAtEpochMs ?: ticker.timestamp) - ticker.timestamp
@@ -33,9 +34,10 @@ data class MarketState(
     })
 
     // Hyperliquid returns actual executions. Fetching yesterday's last trade again does not
-    // make its price fresh. Other adapters can supply the time of the snapshot or a quote.
+    // make its price fresh. Also respect an old BingX reporting window during session breaks.
     private fun tradeAgeAtReceipt(): Long {
-        if (ticker == null || ticker.key.exchange != ExchangeId.HYPERLIQUID || ticker.timestamp <= 0L) return 0L
+        if (ticker == null || ticker.timestamp <= 0L) return 0L
+        if (ticker.key.exchange != ExchangeId.HYPERLIQUID && ticker.key.exchange != ExchangeId.BINGX) return 0L
         val receivedAt = confirmedAtEpochMs ?: return 0L
         return (receivedAt - ticker.timestamp).coerceIn(0L, STALE_AFTER_MS)
     }

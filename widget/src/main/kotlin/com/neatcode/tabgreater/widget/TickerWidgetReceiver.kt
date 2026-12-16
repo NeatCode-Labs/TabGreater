@@ -12,6 +12,7 @@ import com.neatcode.tabgreater.core.data.APP_SCOPE
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
 import com.neatcode.tabgreater.core.live.LiveTickerLauncher
 import com.neatcode.tabgreater.core.live.MarketDataRepository
+import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import kotlinx.coroutines.CoroutineScope
@@ -56,7 +57,11 @@ class TickerWidgetReceiver : GlanceAppWidgetReceiver() {
         val store = configStore()
         if (scope == null || store == null) return
         scope.launch {
-            runCatching { appWidgetIds.forEach { store.remove(it) } }
+            runCatching {
+                val refresher = glanceRefresher()
+                if (refresher == null) appWidgetIds.forEach { store.remove(it) }
+                else refresher.deleteConfigs(appWidgetIds)
+            }
                 .onFailure { Log.w(TAG, "config cleanup failed", it) }
             glanceRefresher()?.notifyWidgetsChanged()
             // Retarget or stop the live service now that the key set has shrunk.
@@ -76,6 +81,7 @@ class TickerWidgetReceiver : GlanceAppWidgetReceiver() {
         val store = configStore()
         if (scope == null || store == null) return
         scope.launch {
+            val refresher = glanceRefresher()
             runCatching {
                 for (i in oldWidgetIds.indices) {
                     val old = oldWidgetIds[i]
@@ -83,10 +89,15 @@ class TickerWidgetReceiver : GlanceAppWidgetReceiver() {
                     if (old == new) continue
                     val config = store.get(old) ?: continue
                     store.put(new, config)
-                    store.remove(old)
+                    if (config.key.exchange == ExchangeId.BINGX && refresher != null) {
+                        refresher.deleteConfigs(intArrayOf(old))
+                        refresher.refreshOne(new, includeSparklines = true)
+                    } else {
+                        store.remove(old)
+                    }
                 }
             }.onFailure { Log.w(TAG, "config restore failed", it) }
-            glanceRefresher()?.notifyWidgetsChanged()
+            refresher?.notifyWidgetsChanged()
             LiveTickerLauncher.onWidgetsChanged(context)
         }
     }

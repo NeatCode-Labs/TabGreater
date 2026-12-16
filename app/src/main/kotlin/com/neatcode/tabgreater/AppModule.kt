@@ -6,6 +6,7 @@ import com.neatcode.tabgreater.core.data.popular.MarketIndexAdapter
 import com.neatcode.tabgreater.core.exchange.ExchangeAdapter
 import com.neatcode.tabgreater.core.exchange.binance.BinanceAdapter
 import com.neatcode.tabgreater.core.exchange.binance.BinanceFuturesData
+import com.neatcode.tabgreater.core.exchange.bingx.BingxAdapter
 import com.neatcode.tabgreater.core.exchange.gate.GateAdapter
 import com.neatcode.tabgreater.core.exchange.hyperliquid.HyperliquidAdapter
 import com.neatcode.tabgreater.core.exchange.kraken.KrakenAdapter
@@ -58,6 +59,9 @@ val appModule = module {
     single<ExchangeAdapter>(named(ExchangeId.HYPERLIQUID.id)) {
         HyperliquidAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("Hyperliquid"))
     } bind ExchangeAdapter::class
+    single<ExchangeAdapter>(named(ExchangeId.BINGX.id)) {
+        BingxAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("BingX"), candleCache = get())
+    } bind ExchangeAdapter::class
     single<ExchangeAdapter>(named(ExchangeId.INDICES.id)) {
         MarketIndexAdapter(get())
     } bind ExchangeAdapter::class
@@ -102,6 +106,7 @@ val appModule = module {
             appSettings = get(),
             drawingState = get<ChartBridge>().drawingState,
             futures = get<ExchangeAdapter>(named(ExchangeId.BINANCE.id)) as? BinanceFuturesData,
+            bingx = if (key.exchange == ExchangeId.BINGX) get<ExchangeAdapter>(named(ExchangeId.BINGX.id)) as? BingxAdapter else null,
         )
     }
 }

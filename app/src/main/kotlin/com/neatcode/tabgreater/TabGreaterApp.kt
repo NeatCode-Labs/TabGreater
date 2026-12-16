@@ -1,8 +1,10 @@
 package com.neatcode.tabgreater
 
 import android.app.Application
+import com.neatcode.tabgreater.core.data.APP_SCOPE
 import com.neatcode.tabgreater.core.data.dataModule
 import com.neatcode.tabgreater.core.data.maintenance.CacheMaintenance
+import com.neatcode.tabgreater.core.live.BingxHistoryScheduler
 import com.neatcode.tabgreater.core.live.LiveTickerLauncher
 import com.neatcode.tabgreater.core.live.liveModule
 import com.neatcode.tabgreater.feature.chart.ChartWebViewCache
@@ -28,6 +30,7 @@ class TabGreaterApp : Application() {
         }
         // Prunes candles/snapshots of markets nothing — no watchlist, no widget — references.
         get<CacheMaintenance>().start()
+        get<BingxHistoryScheduler>().start(get(APP_SCOPE))
 
         // The 15-minute widget refresh runs whether or not live mode is on. The resident
         // LiveTickerService is deliberately *not* started from here: the process is still in the

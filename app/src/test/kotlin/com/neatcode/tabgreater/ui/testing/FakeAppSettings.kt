@@ -11,6 +11,7 @@ class FakeAppSettings(
     selectedWatchlistId: Long? = null,
     shrinkZeros: Boolean = true,
     watchlistRefreshMs: Long = WatchlistRefreshRates.DEFAULT,
+    bingxHistoryEnabled: Boolean = true,
 ) : AppSettings {
 
     private val appearance = MutableStateFlow(ThemeMode.DARK)
@@ -20,15 +21,21 @@ class FakeAppSettings(
     private val selected = MutableStateFlow(selectedWatchlistId)
     private val shrink = MutableStateFlow(shrinkZeros)
     private val refreshMs = MutableStateFlow(WatchlistRefreshRates.snap(watchlistRefreshMs))
+    private val bingxHistory = MutableStateFlow(bingxHistoryEnabled)
 
     override val selectedWatchlistId: Flow<Long?> = selected
     override val shrinkZeros: Flow<Boolean> = shrink
     override val watchlistRefreshMs: Flow<Long> = refreshMs
+    override val bingxHistoryEnabled: Flow<Boolean> = bingxHistory
 
     /** Current values, for assertions. */
     val selectedIdValue: Long? get() = selected.value
     val shrinkZerosValue: Boolean get() = shrink.value
     val watchlistRefreshMsValue: Long get() = refreshMs.value
+
+    override suspend fun setBingxHistoryEnabled(enabled: Boolean) {
+        bingxHistory.value = enabled
+    }
 
     override suspend fun setSelectedWatchlistId(id: Long) {
         selected.value = id

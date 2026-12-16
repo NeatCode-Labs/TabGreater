@@ -308,10 +308,69 @@ class WidgetRenderModelTest {
         assertEquals(model, WidgetJson.format.decodeFromString<WidgetRenderModel>(json))
     }
 
+    @Test
+    fun `BingX Glance JSON restores only identity appearance and placeholder fields`() {
+        val live = bingxModel()
+        val json = WidgetJson.format.encodeToString(live.forGlanceStorage())
+        val restored = WidgetJson.format.decodeFromString<WidgetRenderModel>(json)
+
+        assertTrue(live.hasData)
+        assertTrue(live.hasChange)
+        assertTrue(live.hasSparkline)
+        assertTrue(live.updatedLabel.isNotEmpty())
+        assertEquals(live.key, restored.key)
+        assertEquals(live.pair, restored.pair)
+        assertEquals(live.exchange, restored.exchange)
+        assertEquals(live.marketContext, restored.marketContext)
+        assertEquals(live.backgroundArgb, restored.backgroundArgb)
+        assertEquals(live.showSparkline, restored.showSparkline)
+        assertEquals(PriceFormat.NO_VALUE, restored.price)
+        assertEquals(PriceFormat.NO_VALUE, restored.change)
+        assertEquals(emptyList<Float>(), restored.spark)
+        assertEquals("", restored.updatedLabel)
+        assertFalse(restored.hasData)
+        assertFalse(restored.hasChange)
+        assertFalse(restored.changeUp)
+        assertTrue(restored.stale)
+        assertEquals(restored, restored.forDisplay(live = null))
+    }
+
+    @Test
+    fun `BingX widget overlays a live model only for a matching configuration`() {
+        val live = bingxModel()
+        val otherMarket = bingxModel(MarketKey("bingx:PERP_DJI/USDT"))
+        val placeholder = live.forGlanceStorage()
+
+        assertEquals(live, placeholder.forDisplay(live))
+        assertEquals(placeholder, placeholder.forDisplay(otherMarket))
+        assertEquals(placeholder, placeholder.forDisplay(live.copy(showSparkline = false)))
+        // Even a model read from legacy state cannot display prices without a live companion.
+        assertEquals(placeholder, live.forDisplay(live = null))
+    }
+
+    @Test
+    fun `other sources keep their full render models`() {
+        val model = build(ticker(), spark = listOf(1f, 2f, 3f))
+
+        assertEquals(model, model.forGlanceStorage())
+        assertEquals(model, model.forDisplay(bingxModel()))
+    }
+
     // ---- helpers -------------------------------------------------------------------------
 
     private fun build(ticker: Ticker?, precision: Int? = 2, spark: List<Float> = emptyList()) =
         WidgetModelFactory.build(CONFIG, ticker, precision, spark, NOW, ZoneId.of("UTC"))
+
+    private fun bingxModel(key: MarketKey = MarketKey("bingx:PERP_DXY/USDT")): WidgetRenderModel =
+        WidgetModelFactory.build(
+            config = WidgetConfig(key, alpha = 0.6f),
+            ticker = Ticker(key, last = 103.15, changePct24h = 1.23, timestamp = NOW),
+            pricePrecision = 2,
+            spark = listOf(99.9f, 101.5f, 103.15f),
+            now = NOW,
+            zone = ZoneId.of("UTC"),
+            market = Market(key, "${key.base}-USDT", 2, instrumentKind = InstrumentKind.PERPETUAL),
+        )
 
     private fun ticker(
         last: Double = 65_609.70,

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Snackbar
@@ -48,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -157,6 +159,13 @@ fun SettingsScreen(
                     leadingIcon = TGIcons.Download,
                     enabled = !state.busy,
                     onClick = { importLauncher.launch(BackupFiles.OPEN_MIME_TYPES) },
+                )
+
+                BingxHistorySwitch(
+                    enabled = state.bingxHistoryEnabled,
+                    description = stringResource(R.string.bingx_history_download_summary),
+                    onEnabledChange = viewModel::setBingxHistoryEnabled,
+                    modifier = Modifier.padding(horizontal = SIDE_MARGIN, vertical = ROW_VERTICAL_PADDING),
                 )
 
                 SectionHeader(R.string.settings_section_widgets)
@@ -313,6 +322,34 @@ fun SettingsScreen(
  *; everywhere else the checklist would be a guess, so the row stays hidden.
  */
 internal val IS_SAMSUNG_DEVICE: Boolean = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+
+@Composable
+internal fun BingxHistorySwitch(
+    enabled: Boolean,
+    description: String,
+    onEnabledChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .toggleable(value = enabled, role = Role.Switch, onValueChange = onEnabledChange)
+            .then(modifier),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.bingx_history_download),
+                style = TGType.settingTitle,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(checked = enabled, onCheckedChange = null, colors = ttSwitchColors())
+        }
+        Text(description, style = TGType.listSubtitle)
+    }
+}
 
 /** Accent track, white thumb: the app's switch, shared by every switch on this screen. */
 @Composable
