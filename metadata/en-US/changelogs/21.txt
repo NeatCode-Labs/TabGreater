@@ -1,0 +1,4 @@
+Consistent Index and Last prices across TradFi watchlists, charts and widgets.
+• Matched 24 h changes and sparklines to the indicative Index price on TradFi tiles and widgets, with an Idx badge (or Last 24h when falling back).
+• Separated Index and Last sparkline caches so price modes never overwrite each other.
+• Chart headers now show Index 24 h stats on TradFi markets while the Futures panel keeps showing the traded Last price.

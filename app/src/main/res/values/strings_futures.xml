@@ -9,6 +9,9 @@
     <string name="chart_stat_h">H</string>
     <string name="chart_stat_l">L</string>
     <string name="chart_stat_vol">Vol</string>
+    <string name="chart_indicative_badge">Idx</string>
+    <string name="chart_stat_24h_last">Last 24h</string>
+    <string name="chart_stats_from_last">24h stats from Last</string>
     <string name="chart_last">Last</string>
     <string name="chart_mark">Mark price</string>
     <string name="chart_index">Index price</string>
@@ -31,4 +34,5 @@
     <string name="chart_interest_quote_value">Open interest value</string>
     <string name="chart_interest_time">OI updated</string>
     <string name="chart_futures_note">The header shows the last trade. Select Mark or Index to change the chart. Tap Open interest for the historical series. The ≈ estimate uses the mark price. OI history covers up to 30 days, with a minimum interval of 5 minutes.</string>
+    <string name="chart_futures_note_tradfi">The header shows the indicative index price. Select Last, Mark or Index to change the chart. Tap Open interest for the historical series. The ≈ estimate uses the mark price. OI history covers up to 30 days, with a minimum interval of 5 minutes.</string>
 </resources>

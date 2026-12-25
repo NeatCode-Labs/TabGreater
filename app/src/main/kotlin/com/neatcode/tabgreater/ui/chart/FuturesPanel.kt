@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neatcode.tabgreater.R
 import com.neatcode.tabgreater.core.model.DerivativesMetrics
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.core.model.TGDimens
@@ -113,7 +114,7 @@ internal fun FuturesDisclosure(selected: PriceBasis, expanded: Boolean, onClick:
     }
 }
 
-/** All header statistics refer to trades. Only the coloured selection changes the chart's price. */
+/** Only the coloured selection changes the chart's price; Last always reflects actual contract trades. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FuturesPanel(
@@ -299,7 +300,16 @@ private fun FuturesDetails(
                     Text(value, style = TGType.pair)
                 }
             }
-            Text(stringResource(R.string.chart_futures_note), style = TGType.sheetItemSupport)
+            Text(
+                stringResource(
+                    if (market.tradingSchedule == MarketHours.TRADFI_SESSION) {
+                        R.string.chart_futures_note_tradfi
+                    } else {
+                        R.string.chart_futures_note
+                    },
+                ),
+                style = TGType.sheetItemSupport,
+            )
         }
     }
 }

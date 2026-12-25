@@ -32,6 +32,7 @@ import com.neatcode.tabgreater.core.model.IndexCaps
 import com.neatcode.tabgreater.core.model.IndexSample
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.PriceBasis
@@ -48,7 +49,7 @@ class FuturesAndIndexUiTest {
     private val market = Market(MarketKey("binance:PERP_BTCDOM/USDT"), "BTCDOMUSDT", 1,
         instrumentKind = InstrumentKind.PERPETUAL, underlying = "BTCDOM", displayName = "BTCDOM/USDT.P")
     private val quote = ChartUiState(
-        market.key, market, priceText = "5,360.5", changeText = "+10.21%", hasTrend = true,
+        market.key, market, priceText = "5,360.5", lastPriceText = "5,360.5", changeText = "+10.21%", hasTrend = true,
         askText = "47,745.2", bidText = "47,745.1", highText = "48,723.0", lowText = "47,380.0",
         volumeText = "169,837.13",
     )
@@ -199,6 +200,65 @@ class FuturesAndIndexUiTest {
                 }
                 for (value in listOf("BTCDOM/USDT.P", quote.priceText, "Futures", "Index", quote.volumeText, quote.askText, quote.bidText,
                     quote.highText, quote.lowText, quote.changeText)) assertFits(value, "$frame at $size")
+            }
+        }
+    }
+
+    @Test fun tradFiIndicativeHeaderAndFuturesPanelShowRealLastAndFitNarrowLargeText() {
+        val tradFiMarket = Market(
+            MarketKey("gate:PERP_NVDA/USDT"), "NVDA_USDT", 2,
+            instrumentKind = InstrumentKind.PERPETUAL, underlying = "NVDA",
+            displayName = "NVDA/USDT.P", tradingSchedule = MarketHours.TRADFI_SESSION,
+        )
+        val tradFiQuote = ChartUiState(
+            key = tradFiMarket.key,
+            market = tradFiMarket,
+            pair = "NVDA/USDT.P",
+            priceText = "146.00",
+            lastPriceText = "140.00",
+            changeText = "+1.75%",
+            hasTrend = true,
+            indicativePrice = true,
+            statsFromLast = true,
+            askText = "140.10",
+            bidText = "139.90",
+            highText = "143.00",
+            lowText = "138.00",
+            volumeText = "12,345.67",
+        )
+        val now = System.currentTimeMillis()
+        val metrics = BinanceFuturesMetrics(140.25, 146.00, .0001, now + 23_000_000L, now,
+            BinanceOpenInterest(now, 1000.0, 140_250.0))
+        val scale = mutableStateOf(1f)
+        val width = mutableStateOf(360.dp)
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale = scale.value)) {
+                TabGreaterTheme {
+                    Column(Modifier.width(width.value)) {
+                        val split = separatePriceRow(width.value, scale.value)
+                        ChartHeader(tradFiQuote, compactStats = false, onBack = {}, onToggleStar = {}, showPrice = !split)
+                        ChartStats(tradFiQuote, split) { FuturesDisclosure(PriceBasis.INDEX, true) {} }
+                        FuturesPanel(
+                            tradFiMarket, tradFiQuote.lastPriceText, metrics, Timeframe.H1, PriceBasis.INDEX, {},
+                            interest = false, historyLoaded = true, onInterest = {}, compact = false,
+                        )
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Idx").assertIsDisplayed()
+        compose.onNodeWithText("24h stats from Last").assertIsDisplayed()
+        compose.onNodeWithText("140.00").assertIsDisplayed()
+        for (frame in listOf(320.dp, 360.dp)) {
+            for (size in listOf(1f, 1.5f, 2f)) {
+                compose.runOnIdle {
+                    width.value = frame
+                    scale.value = size
+                }
+                assertFits("Idx", "$frame at $size")
+                assertFits("24h stats from Last", "$frame at $size")
+                assertFits(tradFiQuote.priceText, "$frame at $size")
             }
         }
     }

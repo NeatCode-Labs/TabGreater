@@ -279,6 +279,8 @@ internal fun MarketChart(
         priceText = PriceFormat.formatPrice(window.last.close,
             ((state.market?.pricePrecision ?: 2) + if (source == null) 0 else 2).coerceAtMost(12)),
         hasTrend = false,
+        indicativePrice = false,
+        statsFromLast = false,
     )
     // Chart candles have their own stream. Do not poll funding or OI behind a closed panel
     // unless the user has left the OI pane on the chart.
@@ -656,7 +658,7 @@ internal fun MarketChart(
                     if (futuresExpanded && perpetual != null && metrics != null) {
                         LiveQuoteScope(liveQuoteFlow, state) { liveState ->
                             FuturesPanel(
-                                market = perpetual, last = liveState.priceText, metrics = metrics, timeframe = timeframe,
+                                market = perpetual, last = liveState.lastPriceText, metrics = metrics, timeframe = timeframe,
                                 selected = activeBasis, onSelect = { userBasis = it },
                                 interest = showInterest, historyLoaded = history?.isNotEmpty(),
                                 onInterest = { showInterest = it }, compact = compactHeader && !sheetForFutures,
@@ -1060,8 +1062,22 @@ internal fun ChartHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(text = state.exchangeLabel, style = TGType.exchange, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = state.exchangeLabel,
+                    style = TGType.exchange,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
                 if (referenceInfo == null) ExchangeGlyph(state.key.exchange, size = 10.dp)
+                if (state.indicativePrice) {
+                    BasicText(
+                        text = stringResource(R.string.chart_indicative_badge),
+                        style = TGType.exchange.copy(color = TG.Accent),
+                        autoSize = TextAutoSize.StepBased(8.sp, 9.sp, 0.5.sp),
+                        maxLines = 1,
+                    )
+                }
             }
             Spacer(Modifier.height(2.dp))
             val label = if (!compactStats && state.market?.instrumentKind == InstrumentKind.OUTCOME) {
@@ -1079,7 +1095,7 @@ internal fun ChartHeader(
         if (compactStats && showChange) {
             Spacer(Modifier.width(16.dp))
             StatCell(
-                label = stringResource(R.string.chart_stat_24h),
+                label = stringResource(if (state.statsFromLast) R.string.chart_stat_24h_last else R.string.chart_stat_24h),
                 value = AnnotatedString(state.changeText),
                 valueColor = if (state.hasTrend) trend else TG.TextPrimary,
             )
@@ -1160,39 +1176,57 @@ internal fun ChartStats(
         val shortVolume = available < 320.dp
         val gridHeight = if (compact) TGDimens.STATUS_TOUCH_DP.dp else StatsGridHeight
         val lineHeight = maxOf(gridHeight / 2, with(density) { 14.sp.toDp() } + 4.dp)
-        Row(
-            Modifier.fillMaxWidth().padding(
-                start = if (narrow) 8.dp else 16.dp,
-                end = if (compact) 8.dp else 16.dp,
-            ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val change = Stat(
-                R.string.chart_stat_24h, AnnotatedString(state.changeText),
-                if (state.hasTrend) (if (state.isUp) TG.Up else TG.Down) else TG.TextPrimary,
-            )
-            val volume = Stat(
-                if (shortVolume) R.string.chart_stat_vol else R.string.chart_stat_volume, AnnotatedString(state.volumeText),
-            )
-            val ask = Stat(R.string.chart_stat_ask, shrunkPrice(state.askText, state.shrinkZeros), state.askText.sideColor(TG.Down))
-            val bid = Stat(R.string.chart_stat_bid, shrunkPrice(state.bidText, state.shrinkZeros), state.bidText.sideColor(TG.Up))
-            val high = Stat(if (narrow) R.string.chart_stat_h else R.string.chart_stat_high, shrunkPrice(state.highText, state.shrinkZeros))
-            val low = Stat(if (narrow) R.string.chart_stat_l else R.string.chart_stat_low, shrunkPrice(state.lowText, state.shrinkZeros))
-            val rows = if (twoColumns) {
-                listOf(listOf(change, volume), listOf(ask, bid), listOf(high, low))
-            } else {
-                listOf(listOf(change, ask, high), listOf(volume, bid, low))
-            }
-            Column(Modifier.weight(1f)) {
-                for (row in rows) {
-                    Row(Modifier.fillMaxWidth().height(lineHeight), verticalAlignment = Alignment.CenterVertically) {
-                        for (stat in row) {
-                            StatCell(stringResource(stat.label), stat.value, Modifier.weight(1f), stat.color ?: TG.TextPrimary)
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().padding(
+                    start = if (narrow) 8.dp else 16.dp,
+                    end = if (compact) 8.dp else 16.dp,
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val change = Stat(
+                    R.string.chart_stat_24h, AnnotatedString(state.changeText),
+                    if (state.hasTrend) (if (state.isUp) TG.Up else TG.Down) else TG.TextPrimary,
+                )
+                val volume = Stat(
+                    if (shortVolume) R.string.chart_stat_vol else R.string.chart_stat_volume, AnnotatedString(state.volumeText),
+                )
+                val ask = Stat(R.string.chart_stat_ask, shrunkPrice(state.askText, state.shrinkZeros), state.askText.sideColor(TG.Down))
+                val bid = Stat(R.string.chart_stat_bid, shrunkPrice(state.bidText, state.shrinkZeros), state.bidText.sideColor(TG.Up))
+                val high = Stat(if (narrow) R.string.chart_stat_h else R.string.chart_stat_high, shrunkPrice(state.highText, state.shrinkZeros))
+                val low = Stat(if (narrow) R.string.chart_stat_l else R.string.chart_stat_low, shrunkPrice(state.lowText, state.shrinkZeros))
+                val rows = if (twoColumns) {
+                    listOf(listOf(change, volume), listOf(ask, bid), listOf(high, low))
+                } else {
+                    listOf(listOf(change, ask, high), listOf(volume, bid, low))
+                }
+                Column(Modifier.weight(1f)) {
+                    for (row in rows) {
+                        Row(Modifier.fillMaxWidth().height(lineHeight), verticalAlignment = Alignment.CenterVertically) {
+                            for (stat in row) {
+                                StatCell(stringResource(stat.label), stat.value, Modifier.weight(1f), stat.color ?: TG.TextPrimary)
+                            }
                         }
                     }
                 }
+                if (!splitPrice) futuresControl?.invoke()
             }
-            if (!splitPrice) futuresControl?.invoke()
+            if (state.statsFromLast) {
+                BasicText(
+                    text = stringResource(R.string.chart_stats_from_last),
+                    style = TGType.chartHeaderLabel,
+                    autoSize = TextAutoSize.StepBased(9.sp, 10.sp, 0.5.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = if (narrow) 8.dp else 16.dp,
+                            end = if (compact) 8.dp else 16.dp,
+                            bottom = 4.dp,
+                        ),
+                )
+            }
         }
     }
 }
@@ -1472,9 +1506,12 @@ private fun ToolbarAction(
 
 private fun ChartUiState.withoutLiveQuote(): ChartUiState = copy(
     priceText = PriceFormat.NO_VALUE,
+    lastPriceText = PriceFormat.NO_VALUE,
     changeText = PriceFormat.NO_VALUE,
     isUp = true,
     hasTrend = false,
+    indicativePrice = false,
+    statsFromLast = false,
     askText = PriceFormat.NO_VALUE,
     bidText = PriceFormat.NO_VALUE,
     highText = PriceFormat.NO_VALUE,

@@ -3,6 +3,7 @@ package com.neatcode.tabgreater.ui.chart
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.neatcode.tabgreater.core.data.repo.HistoryState
 import com.neatcode.tabgreater.core.data.repo.MarketRepository
 import com.neatcode.tabgreater.core.data.repo.Sparkline
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
@@ -17,6 +18,7 @@ import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.ui.displayLabel
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.Ticker
@@ -30,7 +32,7 @@ import com.neatcode.tabgreater.feature.chart.DrawingCommand
 import com.neatcode.tabgreater.feature.chart.DrawingState
 import com.neatcode.tabgreater.feature.chart.IndicatorCatalogue
 import com.neatcode.tabgreater.feature.chart.MagnetMode
-import com.neatcode.tabgreater.ui.watchlist.changePct
+import com.neatcode.tabgreater.ui.watchlist.withLast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -60,9 +62,10 @@ import kotlinx.coroutines.launch
  * chart's own preferences (timeframe, candle type, log scale, indicators) come from
  * [ChartPreferences], with separate chart setups for indices and traded markets.
  *
- * The 24 h change follows the same three-step rule as a tile ([changePct]): the exchange's own
- * percentage, else one derived from its 24 h open, else the 24 h sparkline window — the only
- * source a Kraken header has until the v2 socket delivers its first rolling `change_pct`.
+ * The 24 h change follows the same three-step rule as a tile: the exchange's own percentage,
+ * else one derived from its 24 h open, else the 24 h sparkline window — or, for TradFi-session
+ * markets displaying an indicative index price with a verified 24 h Index sparkline, the Index
+ * window itself so price, change, high and low stay on one basis.
  *
  * Drawing tools: the drawings themselves live in the chart page and are persisted by the bridge;
  * this model only carries the options (magnet, visibility — part of [ChartPreferences]), the
@@ -275,30 +278,56 @@ class ChartViewModel(
         shrinkZeros: Boolean,
     ): ChartUiState {
         val market = lookup.market
-        val displayedPrice = if (market?.tradingSchedule == MarketHours.TRADFI_SESSION && ticker?.indexPrice != null) {
-            ticker.indexPrice
-        } else {
-            ticker?.last
-        }
+        val usesIndicative = market?.tradingSchedule == MarketHours.TRADFI_SESSION && ticker?.indexPrice != null
+        val displayedPrice = if (usesIndicative) ticker.indexPrice else ticker?.last
         fun price(value: Double?): String =
             if (value == null) PriceFormat.NO_VALUE
             else PriceFormat.formatPrice(value, market?.pricePrecision ?: PriceFormat.fallbackPrecision(value))
 
+        val indexSpark = if (
+            usesIndicative &&
+            displayedPrice != null &&
+            spark.priceBasis == PriceBasis.INDEX &&
+            spark.history == HistoryState.VERIFIED &&
+            !spark.isEmpty &&
+            spark.firstClose != null
+        ) {
+            spark.withLast(displayedPrice)
+        } else {
+            null
+        }
         // No ticker, no change: the window alone would describe a price the header is not showing.
-        val change = ticker?.let { changePct(SparkPeriod.HOURS_24, it, spark, displayedPrice) }
+        val change = when {
+            ticker == null -> null
+            indexSpark != null -> indexChangePct(displayedPrice!!, indexSpark)
+            else -> lastChangePct(ticker, spark)
+        }
+        val high = if (indexSpark != null) {
+            (indexSpark.high ?: displayedPrice)?.coerceAtLeast(displayedPrice!!)
+        } else {
+            ticker?.high24h
+        }
+        val low = if (indexSpark != null) {
+            (indexSpark.low ?: displayedPrice)?.coerceAtMost(displayedPrice!!)
+        } else {
+            ticker?.low24h
+        }
         return ChartUiState(
             key = key,
             market = market,
             pair = market?.displayLabel() ?: key.fallbackLabel,
             unavailable = lookup.resolved && market?.active != true,
             priceText = price(displayedPrice),
+            lastPriceText = price(ticker?.last),
             changeText = PriceFormat.formatChangePct(change),
             isUp = (change ?: 0.0) >= 0.0,
             hasTrend = change != null,
+            indicativePrice = usesIndicative,
+            statsFromLast = usesIndicative && indexSpark == null,
             askText = price(ticker?.ask),
             bidText = price(ticker?.bid),
-            highText = price(ticker?.high24h),
-            lowText = price(ticker?.low24h),
+            highText = price(high),
+            lowText = price(low),
             volumeText = ticker?.volumeBase24h?.let(::formatBaseVolume) ?: PriceFormat.NO_VALUE,
             starred = items?.any { it.key == key } == true,
             // Removing a market is possible even at the limit.
@@ -307,6 +336,29 @@ class ChartViewModel(
             shrinkZeros = shrinkZeros,
             settings = settings,
         )
+    }
+
+    private fun indexChangePct(price: Double, spark: Sparkline): Double? {
+        val first = spark.firstClose ?: return null
+        if (first <= 0.0 || !first.isFinite() || !price.isFinite()) return null
+        return (price - first) / first * 100.0
+    }
+
+    /** Strictly Last-basis 24 h change; never mixes an indicative index price with a Last open or anchor. */
+    private fun lastChangePct(ticker: Ticker, spark: Sparkline): Double? {
+        ticker.changePct24h?.let { return it }
+        val open = ticker.open24h
+        if (open != null && open > 0.0 && open.isFinite()) {
+            return (ticker.last - open) / open * 100.0
+        }
+        if (spark.priceBasis != PriceBasis.LAST || spark.history != HistoryState.VERIFIED || spark.isEmpty) {
+            return null
+        }
+        val updated = spark.withLast(ticker.last)
+        val first = updated.firstClose ?: return null
+        val last = updated.lastClose ?: return null
+        if (first <= 0.0 || !first.isFinite() || !last.isFinite()) return null
+        return (last - first) / first * 100.0
     }
 
     /**

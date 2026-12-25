@@ -5,6 +5,7 @@ import android.util.Log
 import com.neatcode.tabgreater.core.data.db.CandleDao
 import com.neatcode.tabgreater.core.data.popular.MarketIndexAdapter
 import com.neatcode.tabgreater.core.exchange.*
+import com.neatcode.tabgreater.core.exchange.binance.BinanceFuturesData
 import com.neatcode.tabgreater.core.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -28,6 +29,7 @@ class RoomSparklineRepository(
         initial: List<Candle>,
         context: CoroutineContext,
         initialSchedule: MarketHours = MarketHours.ALWAYS_24_7,
+        initialPriceBasis: PriceBasis = PriceBasis.LAST,
     ) {
         val owner = SupervisorJob()
         // Never inherit Dispatchers.Main onto a session scope; keep test dispatchers intact for runTest.
@@ -39,6 +41,8 @@ class RoomSparklineRepository(
         val pendingPersist = linkedMapOf<Long, Candle>()
         var lastPersistAt = 0L
         var tradingSchedule: MarketHours = initialSchedule
+        var priceBasis: PriceBasis = initialPriceBasis
+        val basisFlow = MutableStateFlow(initialPriceBasis)
         var version = 0L
         var refs = 0
         var started = false
@@ -46,7 +50,9 @@ class RoomSparklineRepository(
         var nextRecoveryAt = 0L
         var refreshedAt = 0L
         var history = HistoryState.CACHED
-        val state = MutableStateFlow(buildSparkline(initial, 0).copy(history = HistoryState.CACHED))
+        val state = MutableStateFlow(
+            buildSparkline(initial, 0, initialPriceBasis).copy(history = HistoryState.CACHED),
+        )
     }
 
     private val entriesLock = Mutex()
@@ -56,6 +62,7 @@ class RoomSparklineRepository(
         val refreshedAt: Long,
         val history: HistoryState,
         val tradingSchedule: MarketHours = MarketHours.ALWAYS_24_7,
+        val priceBasis: PriceBasis = PriceBasis.LAST,
     )
     // Data only: released sessions retain no jobs or HTTP owners. Also covers a failed Room write.
     private val retained = linkedMapOf<Key, Retained>()
@@ -70,14 +77,15 @@ class RoomSparklineRepository(
             }
         }
         // Perform Room read outside entriesLock so other markets never block on SQLite I/O.
-        val diskBars = load(key)
-        val schedule = runCatching { markets.getMarket(key.market)?.tradingSchedule }.getOrNull()
-            ?: MarketHours.ALWAYS_24_7
+        val market = runCatching { markets.getMarket(key.market) }.getOrNull()
+        val schedule = market?.tradingSchedule ?: MarketHours.ALWAYS_24_7
+        val basis = sparkPriceBasis(market, registry.getOrNull(key.market.exchange))
+        val diskBars = load(key, basis)
         return entriesLock.withLock {
             entries.getOrPut(key) {
-                val saved = retained.remove(key)
+                val saved = retained.remove(key)?.takeIf { it.priceBasis == basis }
                 val bars = (diskBars + saved?.bars.orEmpty()).associateBy { it.openTime }.values.sortedBy { it.openTime }
-                Session(key, bars, context, saved?.tradingSchedule ?: schedule).also {
+                Session(key, bars, context, saved?.tradingSchedule ?: schedule, basis).also {
                     if (saved != null) {
                         it.refreshedAt = saved.refreshedAt
                         it.history = saved.history
@@ -90,6 +98,7 @@ class RoomSparklineRepository(
 
     private suspend fun release(session: Session) = withContext(NonCancellable) {
         var flushBars: List<Candle> = emptyList()
+        var flushBasis = PriceBasis.LAST
         var removed = false
         entriesLock.withLock {
             session.refs--
@@ -98,6 +107,7 @@ class RoomSparklineRepository(
                 if (entries[session.key] === session) entries.remove(session.key)
                 session.owner.cancel()
                 session.lock.withLock {
+                    flushBasis = session.priceBasis
                     if (session.pendingPersist.isNotEmpty()) {
                         flushBars = session.pendingPersist.values.toList()
                         session.pendingPersist.clear()
@@ -107,13 +117,14 @@ class RoomSparklineRepository(
                         session.refreshedAt,
                         session.history,
                         session.tradingSchedule,
+                        session.priceBasis,
                     )
                     while (retained.size > 128) retained.remove(retained.keys.first())
                 }
             }
         }
         if (removed && flushBars.isNotEmpty()) {
-            persist(session.key, flushBars)
+            persist(session.key, flushBasis, flushBars)
         }
     }
 
@@ -135,6 +146,7 @@ class RoomSparklineRepository(
         } finally { release(session) }
     }.distinctUntilChanged()
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun start(session: Session) {
         val key = session.key
         session.scope.launch {
@@ -145,9 +157,17 @@ class RoomSparklineRepository(
             // Room also changes during an explicit refresh and during cache maintenance.
             while (isActive) {
                 try {
-                    candleDao.observeLatest(key.market.value, key.period.timeframe.id, key.period.candles * 2)
-                        .distinctUntilChanged().collect { rows ->
+                    session.basisFlow
+                        .flatMapLatest { basis ->
+                            candleDao.observeLatest(
+                                key.market.value,
+                                candleCacheTimeframe(key.period.timeframe, basis),
+                                key.period.candles * 2,
+                            ).distinctUntilChanged().map { rows -> basis to rows }
+                        }
+                        .collect { (basis, rows) ->
                             session.lock.withLock {
+                                if (basis != session.priceBasis) return@withLock
                                 var changed = false
                                 for (bar in rows.asReversed().map { it.toModel() }) {
                                     // A disk replay has no authority over a value accepted in this session.
@@ -171,18 +191,23 @@ class RoomSparklineRepository(
                 if (resolved == null) delay(RETRY_MS)
             }
             val market = resolved ?: return@launch
+            val resolvedBasis = sparkPriceBasis(market, adapter)
+            var basisChanged = false
             session.lock.withLock {
-                if (session.tradingSchedule != market.tradingSchedule) {
-                    session.tradingSchedule = market.tradingSchedule
-                    publish(session)
-                }
+                val scheduleChanged = session.tradingSchedule != market.tradingSchedule
+                basisChanged = switchBasisLocked(session, resolvedBasis)
+                if (scheduleChanged) session.tradingSchedule = market.tradingSchedule
+                if (scheduleChanged || basisChanged) publish(session)
             }
+            if (basisChanged) session.basisFlow.value = resolvedBasis
             if (!market.active) return@launch
-            val newest = session.window.lastOrNull()?.openTime
             val isTradFi = market.tradingSchedule == MarketHours.TRADFI_SESSION
-            if (session.history != HistoryState.VERIFIED || newest == null ||
-                (!isTradFi && epoch() - newest >= 2 * key.period.timeframe.millis)
-            ) {
+            val needsRecovery = session.lock.withLock {
+                val newest = session.window.lastOrNull()?.openTime
+                session.history != HistoryState.VERIFIED || newest == null ||
+                    (!isTradFi && epoch() - newest >= 2 * key.period.timeframe.millis)
+            }
+            if (needsRecovery) {
                 requestRecovery(session, adapter)
             }
             launch {
@@ -191,16 +216,28 @@ class RoomSparklineRepository(
                     requestRecovery(session, adapter)
                 }
             }
+            // Binance has no index kline WebSocket (watchPriceCandles polls REST every 3 s per tile),
+            // so Binance INDEX sparklines rely on periodic REST refresh + live ticker index updates
+            // instead of polling per tile or subscribing to LAST klines.
+            if (resolvedBasis == PriceBasis.INDEX && (adapter !is DerivativesData || adapter is BinanceFuturesData)) {
+                return@launch
+            }
             var attempts = 0
             while (isActive) {
                 try {
-                    adapter.watchKlines(market, key.period.timeframe).collect { candle ->
+                    val liveStream = if (resolvedBasis == PriceBasis.INDEX && adapter is DerivativesData) {
+                        adapter.watchPriceCandles(market, PriceBasis.INDEX, key.period.timeframe)
+                    } else {
+                        adapter.watchKlines(market, key.period.timeframe)
+                    }
+                    liveStream.collect { candle ->
                         ensureActive()
                         if (!valid(candle)) return@collect
                         var gap = false
                         var toPersist: List<Candle> = emptyList()
                         val nowElapsed = elapsed()
                         session.lock.withLock {
+                            if (session.priceBasis != resolvedBasis) return@withLock
                             val previous = session.window.lastOrNull()?.openTime
                             val hasTimeGap = previous != null && candle.openTime - previous > key.period.timeframe.millis
                             // Weekend/overnight breaks on TradFi sessions are expected, never INCOMPLETE.
@@ -221,7 +258,7 @@ class RoomSparklineRepository(
                             }
                         }
                         // Persist outside session.lock in a single atomic transaction.
-                        if (toPersist.isNotEmpty()) persist(key, toPersist)
+                        if (toPersist.isNotEmpty()) persist(key, resolvedBasis, toPersist)
                         if (gap) requestRecovery(session, adapter, jittered = isTradFi)
                         attempts = 0
                     }
@@ -274,7 +311,12 @@ class RoomSparklineRepository(
                     markets.getMarket(key)
                 } ?: throw ExchangeHttpException(key.exchange, 404, "Market is no longer available")
                 if (!market.active) continue
-                session.lock.withLock { session.tradingSchedule = market.tradingSchedule }
+                val basis = sparkPriceBasis(market, adapter)
+                val basisChanged = session.lock.withLock {
+                    session.tradingSchedule = market.tradingSchedule
+                    switchBasisLocked(session, basis)
+                }
+                if (basisChanged) session.basisFlow.value = basis
                 refreshSession(session, adapter)
             }
             catch (e: CancellationException) { throw e }
@@ -292,13 +334,20 @@ class RoomSparklineRepository(
             val key = session.key
             val currentMarket = markets.getMarket(key.market) ?: return@run false
             if (!currentMarket.active) return@run false
+            val basis = sparkPriceBasis(currentMarket, adapter)
+            var basisChanged = false
             val started = session.lock.withLock {
                 session.tradingSchedule = currentMarket.tradingSchedule
+                basisChanged = switchBasisLocked(session, basis)
                 session.version
             }
+            if (basisChanged) session.basisFlow.value = basis
             try {
-                val fetched = adapter.fetchOHLCV(currentMarket, key.period.timeframe, null, key.period.candles + 1)
-                    .filter(::valid).distinctBy { it.openTime }.sortedBy { it.openTime }
+                val fetched = if (basis == PriceBasis.INDEX && adapter is DerivativesData) {
+                    adapter.fetchPriceCandles(currentMarket, PriceBasis.INDEX, key.period.timeframe, null, key.period.candles + 1)
+                } else {
+                    adapter.fetchOHLCV(currentMarket, key.period.timeframe, null, key.period.candles + 1)
+                }.filter(::valid).distinctBy { it.openTime }.sortedBy { it.openTime }
                 val toPersist: List<Candle>
                 val ok = session.lock.withLock {
                     val accepted = fetched.filter { (session.revisions[it.openTime] ?: 0) <= started }
@@ -316,7 +365,7 @@ class RoomSparklineRepository(
                     toPersist = accepted
                     fetched.isNotEmpty()
                 }
-                if (toPersist.isNotEmpty()) persist(key, toPersist)
+                if (toPersist.isNotEmpty()) persist(key, basis, toPersist)
                 ok
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
@@ -325,6 +374,25 @@ class RoomSparklineRepository(
             }
         }
 
+    private fun switchBasisLocked(session: Session, basis: PriceBasis): Boolean {
+        if (session.priceBasis == basis) return false
+        session.priceBasis = basis
+        session.window.clear()
+        session.revisions.clear()
+        session.pendingPersist.clear()
+        session.lastPersistAt = 0L
+        session.refreshedAt = 0L
+        session.history = HistoryState.CACHED
+        return true
+    }
+
+    private fun sparkPriceBasis(market: Market?, adapter: ExchangeAdapter?): PriceBasis {
+        if (market == null || adapter !is DerivativesData) return PriceBasis.LAST
+        if (market.tradingSchedule != MarketHours.TRADFI_SESSION) return PriceBasis.LAST
+        val isPerpetual = market.instrumentKind == InstrumentKind.PERPETUAL || market.key.base.startsWith("PERP_")
+        return if (isPerpetual) PriceBasis.INDEX else PriceBasis.LAST
+    }
+
     private fun publish(session: Session) {
         session.state.value = snapshot(
             session.key,
@@ -332,6 +400,7 @@ class RoomSparklineRepository(
             session.refreshedAt,
             session.history,
             session.tradingSchedule,
+            session.priceBasis,
         )
         val retained = session.window.mapTo(hashSetOf()) { it.openTime }
         session.revisions.keys.retainAll(retained)
@@ -343,6 +412,7 @@ class RoomSparklineRepository(
         refreshedAt: Long,
         history: HistoryState,
         tradingSchedule: MarketHours = MarketHours.ALWAYS_24_7,
+        priceBasis: PriceBasis = PriceBasis.LAST,
     ): Sparkline {
         val step = key.period.timeframe.millis
         var end = (epoch() / step) * step
@@ -362,22 +432,23 @@ class RoomSparklineRepository(
         val anchor = bars.firstOrNull()?.takeIf { it.openTime == start }?.open
             ?: window.lastOrNull { it.openTime < start }?.close
             ?: if (anchoredToClosedSession) bars.firstOrNull()?.open else null
-        return buildSparkline(bars, refreshedAt).copy(
+        return buildSparkline(bars, refreshedAt, priceBasis).copy(
             firstClose = anchor,
             lastClose = bars.lastOrNull()?.close ?: window.lastOrNull { it.openTime <= end }?.close,
             history = history,
             lastOpenTime = bars.lastOrNull()?.openTime,
             forming = !anchoredToClosedSession && bars.lastOrNull()?.let { it.openTime >= end && it.openTime < end + step } == true,
+            priceBasis = priceBasis,
         )
     }
 
-    private suspend fun persist(key: Key, bars: List<Candle>) {
+    private suspend fun persist(key: Key, basis: PriceBasis, bars: List<Candle>) {
         if (bars.isEmpty()) return
         try {
             candleDao.upsertAndPrune(
                 key = key.market.value,
-                timeframe = key.period.timeframe.id,
-                candles = bars.map { it.toEntity(key.market, key.period.timeframe) },
+                timeframe = candleCacheTimeframe(key.period.timeframe, basis),
+                candles = bars.map { it.toEntity(key.market, key.period.timeframe, basis) },
                 maxKeep = key.period.candles * 2,
             )
         } catch (e: CancellationException) { throw e }
@@ -390,17 +461,25 @@ class RoomSparklineRepository(
         }
         entriesLock.withLock {
             entries[Key(key, period)]?.let { return it.state.value }
-            retained[Key(key, period)]?.let {
-                return snapshot(Key(key, period), it.bars, it.refreshedAt, it.history, it.tradingSchedule)
+        }
+        val market = runCatching { markets.getMarket(key) }.getOrNull()
+        val schedule = market?.tradingSchedule ?: MarketHours.ALWAYS_24_7
+        val basis = sparkPriceBasis(market, registry.getOrNull(key.exchange))
+        entriesLock.withLock {
+            entries[Key(key, period)]?.let { return it.state.value }
+            retained[Key(key, period)]?.takeIf { it.priceBasis == basis }?.let {
+                return snapshot(Key(key, period), it.bars, it.refreshedAt, it.history, it.tradingSchedule, it.priceBasis)
             }
         }
-        val schedule = runCatching { markets.getMarket(key)?.tradingSchedule }.getOrNull() ?: MarketHours.ALWAYS_24_7
-        return snapshot(Key(key, period), load(Key(key, period)), 0, HistoryState.CACHED, schedule)
+        return snapshot(Key(key, period), load(Key(key, period), basis), 0, HistoryState.CACHED, schedule, basis)
     }
 
-    private suspend fun load(key: Key): List<Candle> = try {
-        candleDao.latest(key.market.value, key.period.timeframe.id, key.period.candles * 2)
-            .asReversed().map { it.toModel() }
+    private suspend fun load(key: Key, basis: PriceBasis): List<Candle> = try {
+        candleDao.latest(
+            key.market.value,
+            candleCacheTimeframe(key.period.timeframe, basis),
+            key.period.candles * 2,
+        ).asReversed().map { it.toModel() }
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) { Log.w(TAG, "candle cache unavailable", e); emptyList() }
 

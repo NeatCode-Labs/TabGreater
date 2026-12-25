@@ -1,13 +1,20 @@
 package com.neatcode.tabgreater.ui.chart
 
+import com.neatcode.tabgreater.core.data.repo.HistoryState
+import com.neatcode.tabgreater.core.data.repo.Sparkline
+import com.neatcode.tabgreater.core.data.repo.SparklineRepository
 import com.neatcode.tabgreater.core.data.repo.WatchlistRepository
+import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Limits
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.Ticker
 import com.neatcode.tabgreater.core.model.Timeframe
+import com.neatcode.tabgreater.core.model.TradFiGroup
 import com.neatcode.tabgreater.feature.chart.CandleType
 import com.neatcode.tabgreater.feature.chart.DrawingAction
 import com.neatcode.tabgreater.feature.chart.DrawingCommand
@@ -104,6 +111,9 @@ class ChartViewModelTest {
 
         val state = viewModel.state.value
         assertEquals("65,609.8", state.priceText)
+        assertEquals("65,609.8", state.lastPriceText)
+        assertFalse(state.indicativePrice)
+        assertFalse(state.statsFromLast)
         assertEquals("-2.87%", state.changeText)
         assertFalse(state.isUp)
         assertTrue(state.hasTrend)
@@ -498,6 +508,181 @@ class ChartViewModelTest {
 
         assertEquals(selected, viewModel.drawingState.value)
     }
+
+    // ------------------------------------------------------------------ TradFi indicative pricing
+
+    @Test
+    fun `TradFi chart uses verified Index 24h sparkline for change high and low while keeping real Last for FuturesPanel`() =
+        runTest(dispatcher) {
+            val tradFiKey = MarketKey("gate:PERP_NVDA/USDT")
+            val market = Market(
+                key = tradFiKey,
+                nativeSymbol = "NVDA_USDT",
+                pricePrecision = 2,
+                instrumentKind = InstrumentKind.PERPETUAL,
+                displayName = "NVDA/USDT.P",
+                tradingSchedule = MarketHours.TRADFI_SESSION,
+                tradFiGroup = TradFiGroup.STOCKS,
+            )
+            val repo = FakeMarketRepository(mutableMapOf(tradFiKey to market))
+            val sparkFlow = MutableStateFlow(
+                Sparkline(
+                    points = floatArrayOf(142f, 144f, 145f),
+                    firstClose = 142.0,
+                    lastClose = 145.0,
+                    high = 145.5,
+                    low = 141.0,
+                    volume = null,
+                    updatedAt = 1L,
+                    history = HistoryState.VERIFIED,
+                    forming = true,
+                    priceBasis = PriceBasis.INDEX,
+                ),
+            )
+            val customSparks = object : SparklineRepository {
+                override fun observeSparkline(key: MarketKey, period: SparkPeriod) = sparkFlow
+                override suspend fun refresh(keys: Collection<MarketKey>, period: SparkPeriod) = Unit
+                override suspend fun cached(key: MarketKey, period: SparkPeriod) = sparkFlow.value
+            }
+            live.tickers.value = mapOf(
+                tradFiKey to Ticker(
+                    key = tradFiKey,
+                    last = 140.0,
+                    indexPrice = 146.0,
+                    changePct24h = -2.0,
+                    open24h = 143.0,
+                    high24h = 143.0,
+                    low24h = 138.0,
+                    bid = 139.9,
+                    ask = 140.1,
+                    volumeBase24h = 5_000.0,
+                    timestamp = 1L,
+                ),
+            )
+
+            val vm = ChartViewModel(tradFiKey, repo, watchlists, live, customSparks, chartSettings, appSettings, drawingState)
+            collecting(vm)
+            advanceUntilIdle()
+
+            val state = vm.state.value
+            assertEquals("146.00", state.priceText)
+            assertEquals("140.00", state.lastPriceText)
+            assertTrue(state.indicativePrice)
+            assertFalse(state.statsFromLast)
+            // (146 - 142) / 142 * 100 = +2.8169...%
+            assertEquals("+2.82%", state.changeText)
+            assertTrue(state.isUp)
+            assertTrue(state.hasTrend)
+            // High widened from 145.5 to 146.0 so displayedPrice is inside [low, high].
+            assertEquals("146.00", state.highText)
+            assertEquals("141.00", state.lowText)
+            // Order book and volume stay on the contract ticker.
+            assertEquals("140.10", state.askText)
+            assertEquals("139.90", state.bidText)
+            assertEquals("5,000.00", state.volumeText)
+        }
+
+    @Test
+    fun `TradFi chart without verified Index history keeps Last stats consistent and never mixes indexPrice with open24h`() =
+        runTest(dispatcher) {
+            val tradFiKey = MarketKey("hyperliquid:NVDA/USDC")
+            val market = Market(
+                key = tradFiKey,
+                nativeSymbol = "xyz:NVDA",
+                pricePrecision = 2,
+                instrumentKind = InstrumentKind.PERPETUAL,
+                displayName = "NVDA/USDC.P",
+                tradingSchedule = MarketHours.TRADFI_SESSION,
+                tradFiGroup = TradFiGroup.STOCKS,
+            )
+            val repo = FakeMarketRepository(mutableMapOf(tradFiKey to market))
+            val sparkFlow = MutableStateFlow(
+                Sparkline(
+                    points = floatArrayOf(100f, 102f, 104f),
+                    firstClose = 100.0,
+                    lastClose = 104.0,
+                    high = 104.5,
+                    low = 99.5,
+                    volume = null,
+                    updatedAt = 1L,
+                    history = HistoryState.VERIFIED,
+                    forming = true,
+                    priceBasis = PriceBasis.LAST,
+                ),
+            )
+            val customSparks = object : SparklineRepository {
+                override fun observeSparkline(key: MarketKey, period: SparkPeriod) = sparkFlow
+                override suspend fun refresh(keys: Collection<MarketKey>, period: SparkPeriod) = Unit
+                override suspend fun cached(key: MarketKey, period: SparkPeriod) = sparkFlow.value
+            }
+            // indexPrice (95) < open24h (100) < last (105): Last change is +5.00%, never -5.00%.
+            live.tickers.value = mapOf(
+                tradFiKey to Ticker(
+                    key = tradFiKey,
+                    last = 105.0,
+                    indexPrice = 95.0,
+                    open24h = 100.0,
+                    high24h = 106.0,
+                    low24h = 99.0,
+                    timestamp = 1L,
+                ),
+            )
+
+            val vm = ChartViewModel(tradFiKey, repo, watchlists, live, customSparks, chartSettings, appSettings, drawingState)
+            collecting(vm)
+            advanceUntilIdle()
+
+            val withOpen = vm.state.value
+            assertEquals("95.00", withOpen.priceText)
+            assertEquals("105.00", withOpen.lastPriceText)
+            assertTrue(withOpen.indicativePrice)
+            assertTrue(withOpen.statsFromLast)
+            assertEquals("+5.00%", withOpen.changeText)
+            assertTrue(withOpen.isUp)
+            assertEquals("106.00", withOpen.highText)
+            assertEquals("99.00", withOpen.lowText)
+
+            // Without open24h or changePct24h, fallback uses Last against Last sparkline, never indexPrice.
+            live.tickers.value = mapOf(
+                tradFiKey to Ticker(
+                    key = tradFiKey,
+                    last = 105.0,
+                    indexPrice = 95.0,
+                    timestamp = 2L,
+                ),
+            )
+            advanceUntilIdle()
+            val withWindow = vm.state.value
+            assertEquals("+5.00%", withWindow.changeText)
+            assertTrue(withWindow.isUp)
+            assertTrue(withWindow.statsFromLast)
+
+            // An unverified (CACHED) Index sparkline does not replace Last stats either.
+            sparkFlow.value = Sparkline(
+                points = floatArrayOf(90f, 94f),
+                firstClose = 90.0,
+                lastClose = 94.0,
+                high = 94.0,
+                low = 90.0,
+                volume = null,
+                updatedAt = 0L,
+                history = HistoryState.CACHED,
+                priceBasis = PriceBasis.INDEX,
+            )
+            live.tickers.value = mapOf(
+                tradFiKey to Ticker(
+                    key = tradFiKey,
+                    last = 105.0,
+                    indexPrice = 95.0,
+                    changePct24h = 3.25,
+                    timestamp = 3L,
+                ),
+            )
+            advanceUntilIdle()
+            val cachedIndex = vm.state.value
+            assertEquals("+3.25%", cachedIndex.changeText)
+            assertTrue(cachedIndex.statsFromLast)
+        }
 
     private companion object {
         /** Virtual-time budget for a one-shot event; nothing here ever waits in real time. */

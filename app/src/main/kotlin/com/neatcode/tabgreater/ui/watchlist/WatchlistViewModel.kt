@@ -24,6 +24,7 @@ import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 import com.neatcode.tabgreater.core.exchange.exchangeFailureKind
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.core.model.SortMode
 import com.neatcode.tabgreater.core.model.SparkPeriod
@@ -275,7 +276,10 @@ class WatchlistViewModel(
             keysFlow.observeEach { key ->
                 sparklineRepository.observeSparkline(key, MarketIndex.chartPeriod(key, period))
                     .catch { e -> Log.w(TAG, "sparkline failed for ${key.value}", e) }
-            }.throttleTiles(::redrawsTile, alwaysChanged = { a, b -> a.history != b.history }) { refreshMs.value }
+            }.throttleTiles(
+                ::redrawsTile,
+                alwaysChanged = { a, b -> a.history != b.history || a.priceBasis != b.priceBasis },
+            ) { refreshMs.value }
                 .map { values -> SparklineInputs(period, values) }
         }
         .onStart { emit(SparklineInputs(null, emptyMap())) }
@@ -760,19 +764,33 @@ class WatchlistViewModel(
             val usesIndicative = market?.tradingSchedule == MarketHours.TRADFI_SESSION && ticker?.indexPrice != null
             val displayedPrice = if (usesIndicative) ticker.indexPrice else ticker?.last
             // The newest bar is still forming and its close only moves when the exchange pushes a
-            // kline, so the line follows the displayed live/indicative price instead of sitting frozen.
-            val spark = inputs.sparks[item.key]?.withLast(displayedPrice)
+            // kline, so the line follows the live quote of the same price basis — never graft an
+            // indicative index price onto LAST candles.
+            val rawSpark = inputs.sparks[item.key]
+            val spark = when {
+                rawSpark == null -> null
+                usesIndicative && rawSpark.priceBasis != PriceBasis.INDEX -> rawSpark.withLast(ticker.last)
+                else -> rawSpark.withLast(displayedPrice)
+            }
             val ended = market?.dailyContractEnded(now) == true
             val index = MarketIndex.from(item.key)
             val pair = cardMarket?.label ?: item.key.fallbackLabel
             val isEventOutcome = market?.instrumentKind == InstrumentKind.OUTCOME
             val marketContext = PriceFormat.cardUnit(market?.unit, pair)
             val chartPeriod = MarketIndex.chartPeriod(item.key, period)
-            val numbers = tileNumbers(period, ticker, spark, chartPeriod, priceOverride = displayedPrice)
+            val usesIndexStats = usesIndexSparkline(usesIndicative, period, chartPeriod, spark)
+            val numbers = tileNumbers(
+                period = period,
+                ticker = ticker,
+                spark = spark,
+                chartPeriod = chartPeriod,
+                priceOverride = displayedPrice,
+                indicativeIndex = usesIndicative,
+            )
             val precision = market?.pricePrecision ?: PriceFormat.fallbackPrecision(numbers.price)
             val chartDays = if (index != null) MarketIndex.chartDays(spark?.points?.size ?: 0) else null
             val closed = marketState?.freshness == PriceFreshness.MARKET_CLOSED
-            val status = when {
+            val baseStatus = when {
                 closed -> "Closed"
                 marketState?.failure == ExchangeFailureKind.MARKET_PAUSED || ticker?.tradingPaused == true -> "Paused"
                 ended -> "Ended"
@@ -781,10 +799,22 @@ class WatchlistViewModel(
                 numbers.price == null -> "No data"
                 marketState?.freshness == PriceFreshness.OLD -> "Old"
                 marketState?.freshness != PriceFreshness.CURRENT -> "Cached"
-                usesIndicative -> "Idx"
                 index != null -> "Daily"
-                spark != null && spark.history != HistoryState.VERIFIED -> "History"
+                !usesIndicative && spark != null && spark.history != HistoryState.VERIFIED -> "History"
                 else -> null
+            }
+            val showIndicativeBadge = usesIndicative &&
+                (baseStatus == null || baseStatus == "Closed" || baseStatus == "Paused" || baseStatus == "Old" || baseStatus == "Cached")
+            val statusLabel = listOfNotNull(
+                baseStatus,
+                "Idx".takeIf { showIndicativeBadge },
+                chartDays?.let { "${it}D chart" },
+            ).joinToString(" · ").ifEmpty { null }
+            val indicativePeriodLabel = if (period == SparkPeriod.HOURS_24) "24h" else period.label
+            val indicativeStatsNote = if (usesIndicative && !usesIndexStats) {
+                "$indicativePeriodLabel stats from Last"
+            } else {
+                null
             }
             TileRow(
                 item = item,
@@ -808,7 +838,7 @@ class WatchlistViewModel(
                     sparkMatchesPeriod = chartPeriod == period,
                     spark = spark?.points?.takeIf { if (index != null) chartDays != null else it.size >= 2 },
                     accent = item.accentColor,
-                    statusLabel = if (chartDays != null) "$status · ${chartDays}D chart" else status,
+                    statusLabel = statusLabel,
                     statusDescription = if (index != null) {
                         listOfNotNull(
                             "Daily market cap snapshot",
@@ -819,11 +849,25 @@ class WatchlistViewModel(
                     } else if (ended) {
                         "This daily contract has ended. Any displayed price belongs to that contract."
                     } else if (closed) {
-                        if (usesIndicative) "Market closed · showing indicative index price"
-                        else "Market closed · showing latest session price"
+                        if (usesIndicative) {
+                            listOfNotNull(
+                                "Market closed",
+                                "showing indicative index price",
+                                indicativeStatsNote,
+                            ).joinToString(" · ")
+                        } else {
+                            "Market closed · showing latest session price"
+                        }
                     } else listOfNotNull(
                         if (market?.active == false) "Market is inactive" else null,
-                        if (usesIndicative) "Showing indicative index price" else null,
+                        if (usesIndicative) {
+                            listOfNotNull(
+                                "Showing indicative index price",
+                                indicativeStatsNote,
+                            ).joinToString(" · ")
+                        } else {
+                            null
+                        },
                         when (marketState?.freshness) {
                             PriceFreshness.OLD -> if (item.key.exchange == ExchangeId.HYPERLIQUID)
                                 "Showing an earlier trade price" else "Showing an earlier price update"

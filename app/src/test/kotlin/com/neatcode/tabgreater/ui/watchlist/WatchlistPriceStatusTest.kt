@@ -1,5 +1,8 @@
 package com.neatcode.tabgreater.ui.watchlist
 
+import com.neatcode.tabgreater.core.data.repo.HistoryState
+import com.neatcode.tabgreater.core.data.repo.Sparkline
+import com.neatcode.tabgreater.core.data.repo.SparklineRepository
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 import com.neatcode.tabgreater.core.live.MarketDataRepository
 import com.neatcode.tabgreater.core.live.MarketState
@@ -10,6 +13,8 @@ import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.PriceBasis
+import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.Ticker
 import com.neatcode.tabgreater.core.model.TradFiGroup
 import com.neatcode.tabgreater.ui.testing.FakeAppSettings
@@ -714,17 +719,38 @@ class WatchlistPriceStatusTest {
                 tradFiGroup = TradFiGroup.STOCKS,
             ),
         )
-        sparklines.setPoints(nvda, 138f, 140f)
+        val indexSparks = CustomSparklineRepository()
+        indexSparks.setSparkline(
+            nvda,
+            Sparkline(
+                points = floatArrayOf(138f, 140f),
+                firstClose = 138.0,
+                lastClose = 140.0,
+                high = 141.0,
+                low = 137.5,
+                volume = 0.0,
+                updatedAt = 1L,
+                history = HistoryState.VERIFIED,
+                priceBasis = PriceBasis.INDEX,
+            ),
+        )
         live.states.value = mapOf(
             nvda to MarketState(
-                ticker = Ticker(key = nvda, last = 140.0, indexPrice = 142.5, changePct24h = 2.1, timestamp = 1_000L),
+                ticker = Ticker(
+                    key = nvda,
+                    last = 140.0,
+                    indexPrice = 142.5,
+                    changePct24h = 2.1,
+                    volumeBase24h = 250_000.0,
+                    timestamp = 1_000L,
+                ),
                 confirmedAtElapsedMs = 0L,
                 confirmedAtEpochMs = 1_000L,
                 freshness = PriceFreshness.CURRENT,
                 tradingSchedule = MarketHours.TRADFI_SESSION,
             ),
         )
-        val vm = viewModel()
+        val vm = viewModel(sparklineRepository = indexSparks)
         collectState(vm)
         vm.onForeground()
         runCurrent()
@@ -732,7 +758,11 @@ class WatchlistPriceStatusTest {
         val liveTile = vm.uiState.value.tiles.single()
         assertEquals("142.5", liveTile.priceText)
         assertEquals("Idx", liveTile.statusLabel)
+        assertEquals("Showing indicative index price", liveTile.statusDescription)
         assertEquals(142.5f, liveTile.spark!!.last(), 0.01f)
+        assertEquals("142.5", liveTile.highText)
+        assertEquals("137.5", liveTile.lowText)
+        assertEquals("250K", liveTile.volumeText)
         assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
 
         live.states.value = mapOf(
@@ -741,10 +771,32 @@ class WatchlistPriceStatusTest {
         runCurrent()
 
         val closedTile = vm.uiState.value.tiles.single()
-        assertEquals("Closed", closedTile.statusLabel)
+        assertEquals("Closed · Idx", closedTile.statusLabel)
+        assertEquals("Market closed · showing indicative index price", closedTile.statusDescription)
         assertEquals("142.5", closedTile.priceText)
         assertTrue("MARKET_CLOSED must not raise a price issue", vm.uiState.value.priceIssues.isEmpty())
         assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+
+        live.states.value = mapOf(
+            nvda to live.states.value.getValue(nvda).copy(freshness = PriceFreshness.OLD),
+        )
+        runCurrent()
+        assertEquals("Old · Idx", vm.uiState.value.tiles.single().statusLabel)
+
+        live.states.value = mapOf(
+            nvda to live.states.value.getValue(nvda).copy(freshness = PriceFreshness.CACHED),
+        )
+        runCurrent()
+        assertEquals("Cached · Idx", vm.uiState.value.tiles.single().statusLabel)
+
+        live.states.value = mapOf(
+            nvda to live.states.value.getValue(nvda).copy(
+                freshness = PriceFreshness.CURRENT,
+                failure = ExchangeFailureKind.MARKET_PAUSED,
+            ),
+        )
+        runCurrent()
+        assertEquals("Paused · Idx", vm.uiState.value.tiles.single().statusLabel)
         vm.onBackground()
     }
 
@@ -765,10 +817,11 @@ class WatchlistPriceStatusTest {
     private fun viewModel(
         catalogRefreshSignals: Flow<Unit> = emptyFlow(),
         nowEpochMs: () -> Long = System::currentTimeMillis,
+        sparklineRepository: SparklineRepository = sparklines,
     ) = WatchlistViewModel(
         watchlistRepository = watchlists,
         marketRepository = markets,
-        sparklineRepository = sparklines,
+        sparklineRepository = sparklineRepository,
         marketDataRepository = live,
         settingsStore = settings,
         marketCatalogRefreshSignals = catalogRefreshSignals,
@@ -799,5 +852,21 @@ class WatchlistPriceStatusTest {
             refreshRequests += requested
             return refreshResultHandler(requested)
         }
+    }
+
+    private class CustomSparklineRepository : SparklineRepository {
+        private val flows = mutableMapOf<MarketKey, MutableStateFlow<Sparkline>>()
+
+        fun setSparkline(key: MarketKey, sparkline: Sparkline) {
+            flows.getOrPut(key) { MutableStateFlow(Sparkline.EMPTY) }.value = sparkline
+        }
+
+        override fun observeSparkline(key: MarketKey, period: SparkPeriod): Flow<Sparkline> =
+            flows.getOrPut(key) { MutableStateFlow(Sparkline.EMPTY) }
+
+        override suspend fun refresh(keys: Collection<MarketKey>, period: SparkPeriod) = Unit
+
+        override suspend fun cached(key: MarketKey, period: SparkPeriod): Sparkline =
+            flows[key]?.value ?: Sparkline.EMPTY
     }
 }

@@ -1,8 +1,10 @@
 package com.neatcode.tabgreater.core.data.repo
 
 import com.neatcode.tabgreater.core.model.Candle
+import com.neatcode.tabgreater.core.model.PriceBasis
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -160,6 +162,25 @@ class SparklineMathTest {
         assertNull(Sparkline.EMPTY.high)
         assertNull(Sparkline.EMPTY.low)
         assertNull(Sparkline.EMPTY.volume)
+        assertEquals(PriceBasis.LAST, Sparkline.EMPTY.priceBasis)
+    }
+
+    @Test
+    fun `buildSparkline for INDEX basis clears volume and preserves priceBasis`() {
+        val candles = listOf(
+            bar(0, high = 1.10, low = 1.05, close = 1.08, volume = 0.0),
+            bar(60_000, high = 1.12, low = 1.07, close = 1.11, volume = 0.0),
+        )
+        val indexSpark = buildSparkline(candles, updatedAt = 10L, priceBasis = PriceBasis.INDEX)
+        val lastSpark = buildSparkline(candles, updatedAt = 10L, priceBasis = PriceBasis.LAST)
+
+        assertEquals(PriceBasis.INDEX, indexSpark.priceBasis)
+        assertNull(indexSpark.volume)
+        assertEquals(1.12, indexSpark.high!!, 0.0)
+        assertEquals(1.05, indexSpark.low!!, 0.0)
+        assertEquals(1.08, indexSpark.firstClose!!, 0.0)
+        assertEquals(1.11, indexSpark.lastClose!!, 0.0)
+        assertNotEquals(lastSpark, indexSpark)
     }
 
     private fun bar(openTime: Long, high: Double, low: Double, close: Double, volume: Double) =

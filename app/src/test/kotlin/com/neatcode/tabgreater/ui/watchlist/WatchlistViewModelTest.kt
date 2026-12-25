@@ -1,12 +1,18 @@
 package com.neatcode.tabgreater.ui.watchlist
 
+import com.neatcode.tabgreater.core.data.repo.HistoryState
+import com.neatcode.tabgreater.core.data.repo.Sparkline
+import com.neatcode.tabgreater.core.data.repo.SparklineRepository
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.InstrumentKind
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.SortMode
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.Ticker
+import com.neatcode.tabgreater.core.model.TradFiGroup
 import com.neatcode.tabgreater.ui.testing.FakeAppSettings
 import com.neatcode.tabgreater.ui.testing.FakeMarketDataRepository
 import com.neatcode.tabgreater.ui.testing.FakeMarketRepository
@@ -14,6 +20,8 @@ import com.neatcode.tabgreater.ui.testing.FakeSparklineRepository
 import com.neatcode.tabgreater.ui.testing.FakeWatchlistRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -665,16 +673,173 @@ class WatchlistViewModelTest {
         previewJob.cancel()
     }
 
+    @Test
+    fun `TradFi tile with verified index sparkline derives 24h stats from index history and keeps volume`() = runTest(dispatcher) {
+        val eurusd = MarketKey("gate:EUR/USD")
+        val listId = watchlists.ensureDefault()
+        watchlists.addItems(listId, listOf(eurusd))
+        markets.put(
+            Market(
+                key = eurusd,
+                nativeSymbol = "EUR_USD",
+                pricePrecision = 4,
+                instrumentKind = InstrumentKind.PERPETUAL,
+                displayName = "EUR/USD",
+                tradingSchedule = MarketHours.TRADFI_SESSION,
+                tradFiGroup = TradFiGroup.FOREX,
+            ),
+        )
+        val basisSparks = BasisSparklineRepository()
+        basisSparks.setSparkline(
+            eurusd,
+            Sparkline(
+                points = floatArrayOf(1.1560f, 1.1566f, 1.1570f),
+                firstClose = 1.1560,
+                lastClose = 1.1570,
+                high = 1.1571,
+                low = 1.1558,
+                volume = 0.0,
+                updatedAt = 1L,
+                history = HistoryState.VERIFIED,
+                priceBasis = PriceBasis.INDEX,
+            ),
+        )
+        live.tickers.value = mapOf(
+            eurusd to Ticker(
+                key = eurusd,
+                last = 1.1582,
+                indexPrice = 1.1572,
+                open24h = 1.1573,
+                high24h = 1.1600,
+                low24h = 1.1560,
+                volumeBase24h = 1_500_000.0,
+                changePct24h = 0.08,
+                timestamp = 1_000L,
+            ),
+        )
+
+        val vm = viewModel(sparklineRepository = basisSparks)
+        collectState(vm)
+        advanceUntilIdle()
+
+        val tile = vm.uiState.value.tiles.single()
+        assertEquals("1.1572", tile.priceText)
+        assertTrue(tile.isUp)
+        assertEquals("+0.10%", tile.changeText)
+        assertEquals("+0.0012 (0.10%)", tile.absChangeText)
+        assertEquals("1.1572", tile.highText)
+        assertEquals("1.1558", tile.lowText)
+        assertEquals("1.5M", tile.volumeText)
+        assertEquals(1.1572f, tile.spark!!.last(), 1e-4f)
+        assertEquals("Cached · Idx", tile.statusLabel)
+        assertEquals(
+            "Showing indicative index price. Showing saved data until a price is confirmed",
+            tile.statusDescription,
+        )
+    }
+
+    @Test
+    fun `TradFi tile with Last sparkline never grafts indexPrice onto Last candles and keeps Last stats consistent`() = runTest(dispatcher) {
+        val hlStock = MarketKey("hyperliquid:PERP_NVDA/USDC")
+        val listId = watchlists.ensureDefault()
+        watchlists.addItems(listId, listOf(hlStock))
+        markets.put(
+            Market(
+                key = hlStock,
+                nativeSymbol = "xyz:NVDA",
+                pricePrecision = 4,
+                instrumentKind = InstrumentKind.PERPETUAL,
+                displayName = "NVDA/USDC.P",
+                tradingSchedule = MarketHours.TRADFI_SESSION,
+                tradFiGroup = TradFiGroup.STOCKS,
+            ),
+        )
+        val basisSparks = BasisSparklineRepository()
+        basisSparks.setSparkline(
+            hlStock,
+            Sparkline(
+                points = floatArrayOf(1.1573f, 1.1578f, 1.1580f),
+                firstClose = 1.1573,
+                lastClose = 1.1580,
+                high = 1.1585,
+                low = 1.1570,
+                volume = 4_200.0,
+                updatedAt = 1L,
+                history = HistoryState.VERIFIED,
+                priceBasis = PriceBasis.LAST,
+            ),
+        )
+        live.tickers.value = mapOf(
+            hlStock to Ticker(
+                key = hlStock,
+                last = 1.1582,
+                indexPrice = 1.1572,
+                open24h = 1.1573,
+                high24h = 1.1590,
+                low24h = 1.1570,
+                volumeBase24h = 900_000.0,
+                changePct24h = 0.08,
+                timestamp = 1_000L,
+            ),
+        )
+
+        val vm = viewModel(sparklineRepository = basisSparks)
+        collectState(vm)
+        advanceUntilIdle()
+
+        val tile24h = vm.uiState.value.tiles.single()
+        assertEquals("1.1572", tile24h.priceText)
+        assertTrue(tile24h.isUp)
+        assertEquals("+0.08%", tile24h.changeText)
+        assertEquals("+0.0009 (0.08%)", tile24h.absChangeText)
+        assertEquals(1.1582f, tile24h.spark!!.last(), 1e-4f)
+        assertEquals("Cached · Idx", tile24h.statusLabel)
+        assertEquals(
+            "Showing indicative index price · 24h stats from Last. Showing saved data until a price is confirmed",
+            tile24h.statusDescription,
+        )
+
+        // Switching to a non-24h period must still anchor LAST candles to ticker.last, never indexPrice.
+        vm.setPeriod(SparkPeriod.DAYS_7)
+        basisSparks.setSparkline(
+            hlStock,
+            Sparkline(
+                points = floatArrayOf(1.1600f, 1.1590f, 1.1585f),
+                firstClose = 1.1600,
+                lastClose = 1.1585,
+                high = 1.1610,
+                low = 1.1580,
+                volume = 50_000.0,
+                updatedAt = 2L,
+                history = HistoryState.VERIFIED,
+                priceBasis = PriceBasis.LAST,
+            ),
+        )
+        advanceUntilIdle()
+
+        val tile7d = vm.uiState.value.tiles.single()
+        assertEquals("1.1572", tile7d.priceText)
+        assertFalse(tile7d.isUp)
+        assertEquals(1.1582f, tile7d.spark!!.last(), 1e-4f)
+        assertEquals("-0.16%", tile7d.changeText)
+        assertEquals("-0.0018 (0.16%)", tile7d.absChangeText)
+        assertEquals(
+            "Showing indicative index price · 7 days stats from Last. Showing saved data until a price is confirmed",
+            tile7d.statusDescription,
+        )
+    }
+
     private fun ticker(last: Double, key: MarketKey = btc) =
         Ticker(key = key, last = last, changePct24h = 1.0, timestamp = 0L)
 
     private fun viewModel(
         nowEpochMs: () -> Long = System::currentTimeMillis,
         outcomeRolloverRetryMs: Long = 300_000L,
+        sparklineRepository: SparklineRepository = sparklines,
     ) = WatchlistViewModel(
         watchlistRepository = watchlists,
         marketRepository = markets,
-        sparklineRepository = sparklines,
+        sparklineRepository = sparklineRepository,
         marketDataRepository = live,
         settingsStore = settings,
         marketCatalogRefreshSignals = emptyFlow(),
@@ -704,6 +869,22 @@ class WatchlistViewModelTest {
     /** `uiState` is `WhileSubscribed`, so every test needs a collector that outlives the body. */
     private fun TestScope.collectState(vm: WatchlistViewModel) {
         backgroundScope.launch { vm.uiState.collect { } }
+    }
+
+    private class BasisSparklineRepository : SparklineRepository {
+        private val flows = mutableMapOf<MarketKey, MutableStateFlow<Sparkline>>()
+
+        fun setSparkline(key: MarketKey, sparkline: Sparkline) {
+            flows.getOrPut(key) { MutableStateFlow(Sparkline.EMPTY) }.value = sparkline
+        }
+
+        override fun observeSparkline(key: MarketKey, period: SparkPeriod): Flow<Sparkline> =
+            flows.getOrPut(key) { MutableStateFlow(Sparkline.EMPTY) }
+
+        override suspend fun refresh(keys: Collection<MarketKey>, period: SparkPeriod) = Unit
+
+        override suspend fun cached(key: MarketKey, period: SparkPeriod): Sparkline =
+            flows[key]?.value ?: Sparkline.EMPTY
     }
 
     private companion object {

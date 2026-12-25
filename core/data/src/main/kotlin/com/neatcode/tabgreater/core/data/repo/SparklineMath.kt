@@ -1,6 +1,7 @@
 package com.neatcode.tabgreater.core.data.repo
 
 import com.neatcode.tabgreater.core.model.Candle
+import com.neatcode.tabgreater.core.model.PriceBasis
 
 /**
  * Reduces [closes] to at most [maxPoints] values by averaging equal-width buckets over the
@@ -34,8 +35,14 @@ internal fun downsampleCloses(closes: DoubleArray, maxPoints: Int): FloatArray {
  * Builds a [Sparkline] from chronologically ordered [candles]. Returns [Sparkline.EMPTY] for an
  * empty window so callers never have to special-case it.
  */
-internal fun buildSparkline(candles: List<Candle>, updatedAt: Long): Sparkline {
-    if (candles.isEmpty()) return Sparkline.EMPTY
+internal fun buildSparkline(
+    candles: List<Candle>,
+    updatedAt: Long,
+    priceBasis: PriceBasis = PriceBasis.LAST,
+): Sparkline {
+    if (candles.isEmpty()) {
+        return if (priceBasis == PriceBasis.LAST) Sparkline.EMPTY else Sparkline.EMPTY.copy(priceBasis = priceBasis)
+    }
     val closes = DoubleArray(candles.size) { candles[it].close }
     var high = Double.NEGATIVE_INFINITY
     var low = Double.POSITIVE_INFINITY
@@ -51,8 +58,10 @@ internal fun buildSparkline(candles: List<Candle>, updatedAt: Long): Sparkline {
         lastClose = closes.last(),
         high = high.takeIf { it.isFinite() },
         low = low.takeIf { it.isFinite() },
-        volume = volume.takeIf { it.isFinite() },
+        // Mark and Index series carry no trade volume; keep null rather than displaying 0.
+        volume = if (priceBasis == PriceBasis.LAST) volume.takeIf { it.isFinite() } else null,
         updatedAt = updatedAt,
+        priceBasis = priceBasis,
     )
 }
 

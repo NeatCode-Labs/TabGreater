@@ -19,6 +19,14 @@ import java.util.Locale
  * @property hasTrend `false` while the change is unknown, so no caret is drawn.
  * @property starred the market is in the currently selected watchlist.
  * @property canStar the market can be removed or there is room to add it, including on first use.
+ * @property priceText the primary header quote (indicative index price for TradFi-session markets
+ *   when available, otherwise the last trade price).
+ * @property lastPriceText the formatted contract last trade price, always derived from `ticker.last`
+ *   so [FuturesPanel] and its details sheet never substitute the indicative index price under "Last".
+ * @property indicativePrice `true` when [priceText] is the indicative index price for a TradFi market.
+ * @property statsFromLast `true` when [priceText] is the indicative index price while the 24 h
+ *   change, high and low still come from the contract's Last basis (e.g. Hyperliquid or before
+ *   verified Index history arrives).
  * @property shrinkZeros the global "shrink zeros" setting; every price in the header goes through
  *   `shrunkPrice`, so `0.00001234` reads `0.0₄1234` exactly like the tiles.
  */
@@ -30,9 +38,12 @@ data class ChartUiState(
     val exchangeLabel: String = key.exchange.displayName.uppercase(Locale.ROOT),
     val pair: String = key.fallbackLabel,
     val priceText: String = PriceFormat.NO_VALUE,
+    val lastPriceText: String = PriceFormat.NO_VALUE,
     val changeText: String = PriceFormat.NO_VALUE,
     val isUp: Boolean = true,
     val hasTrend: Boolean = false,
+    val indicativePrice: Boolean = false,
+    val statsFromLast: Boolean = false,
     val askText: String = PriceFormat.NO_VALUE,
     val bidText: String = PriceFormat.NO_VALUE,
     val highText: String = PriceFormat.NO_VALUE,

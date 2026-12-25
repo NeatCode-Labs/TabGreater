@@ -6,6 +6,7 @@ import com.neatcode.tabgreater.core.model.ImportResult
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.InstrumentKind
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.SortMode
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.TileSize
@@ -139,6 +140,8 @@ interface MarketRepository {
  * @property low lowest candle low in the window.
  * @property volume sum of base volume over the window.
  * @property updatedAt epoch millis of the last refresh; `0` when only cached data is available.
+ * @property priceBasis price basis of the candles in this sparkline ([PriceBasis.INDEX] for
+ *   Gate.io/Binance TradFi perpetuals, [PriceBasis.LAST] otherwise).
  */
 enum class HistoryState { CACHED, VERIFIED, INCOMPLETE, UNAVAILABLE }
 
@@ -153,15 +156,18 @@ data class Sparkline(
     val history: HistoryState = HistoryState.VERIFIED,
     val lastOpenTime: Long? = null,
     val forming: Boolean = true,
+    val priceBasis: PriceBasis = PriceBasis.LAST,
 ) {
     val isEmpty: Boolean get() = points.size < 2
 
     override fun equals(other: Any?): Boolean =
         other is Sparkline && points.contentEquals(other.points) && firstClose == other.firstClose &&
             lastClose == other.lastClose && high == other.high && low == other.low &&
-            volume == other.volume && updatedAt == other.updatedAt && history == other.history && lastOpenTime == other.lastOpenTime && forming == other.forming
+            volume == other.volume && updatedAt == other.updatedAt && history == other.history &&
+            lastOpenTime == other.lastOpenTime && forming == other.forming && priceBasis == other.priceBasis
 
-    override fun hashCode(): Int = points.contentHashCode() * 31 + updatedAt.hashCode()
+    override fun hashCode(): Int =
+        (points.contentHashCode() * 31 + updatedAt.hashCode()) * 31 + priceBasis.hashCode()
 
     companion object {
         const val MAX_POINTS = 96

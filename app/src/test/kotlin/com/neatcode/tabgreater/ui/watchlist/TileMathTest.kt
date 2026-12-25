@@ -1,7 +1,9 @@
 package com.neatcode.tabgreater.ui.watchlist
 
+import com.neatcode.tabgreater.core.data.repo.HistoryState
 import com.neatcode.tabgreater.core.data.repo.Sparkline
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.Ticker
 import org.junit.Assert.assertEquals
@@ -22,6 +24,7 @@ class TileMathTest {
         low24h: Double? = null,
         volumeBase24h: Double? = null,
         changePct24h: Double? = null,
+        indexPrice: Double? = null,
     ) = Ticker(
         key = key,
         last = last,
@@ -30,6 +33,7 @@ class TileMathTest {
         low24h = low24h,
         volumeBase24h = volumeBase24h,
         changePct24h = changePct24h,
+        indexPrice = indexPrice,
         timestamp = 0L,
     )
 
@@ -39,6 +43,9 @@ class TileMathTest {
         high: Double? = 120.0,
         low: Double? = 80.0,
         volume: Double? = 5_000.0,
+        history: HistoryState = HistoryState.VERIFIED,
+        priceBasis: PriceBasis = PriceBasis.LAST,
+        forming: Boolean = true,
     ) = Sparkline(
         points = floatArrayOf(90f, 100f, 110f),
         firstClose = first,
@@ -47,6 +54,9 @@ class TileMathTest {
         low = low,
         volume = volume,
         updatedAt = 0L,
+        history = history,
+        forming = forming,
+        priceBasis = priceBasis,
     )
 
     // ── price and percentage ─────────────────────────────────────────────────
@@ -262,5 +272,277 @@ class TileMathTest {
         assertTrue(redrawsTile(shown, spark(high = 121.0)))
         assertTrue(redrawsTile(shown, spark(low = 79.0)))
         assertTrue(redrawsTile(shown, spark(volume = 6_000.0)))
+        assertTrue(redrawsTile(shown, spark(priceBasis = PriceBasis.INDEX)))
+    }
+
+    // ── indicative TradFi index pricing ──────────────────────────────────────
+
+    @Test
+    fun `indicative 24h without index sparkline keeps absChange and changePct on Last when indexPrice is below open24h`() {
+        // Reproduces EUR/USD bug: indexPrice < open24h < last previously yielded "-0.0001 (0.08%)" in green.
+        val tick = ticker(
+            last = 1.1582,
+            open24h = 1.1573,
+            high24h = 1.1600,
+            low24h = 1.1560,
+            volumeBase24h = 12_000.0,
+            changePct24h = 0.08,
+            indexPrice = 1.1572,
+        )
+        val numbers = tileNumbers(
+            period = SparkPeriod.HOURS_24,
+            ticker = tick,
+            spark = null,
+            priceOverride = tick.indexPrice,
+            indicativeIndex = true,
+        )
+
+        assertEquals(1.1572, numbers.price!!, 1e-9)
+        assertEquals(0.08, numbers.changePct!!, 1e-9)
+        assertEquals(0.0009, numbers.absChange!!, 1e-9)
+        assertTrue(numbers.changePct > 0.0 && numbers.absChange > 0.0)
+        assertEquals("+0.0009 (0.08%)", absChangeText(numbers.absChange, numbers.changePct, 4))
+    }
+
+    @Test
+    fun `indicative 24h without index sparkline keeps absChange and changePct on Last when last is below open24h`() {
+        val tick = ticker(
+            last = 99.0,
+            open24h = 100.0,
+            changePct24h = -1.0,
+            indexPrice = 101.0,
+        )
+        val numbers = tileNumbers(
+            period = SparkPeriod.HOURS_24,
+            ticker = tick,
+            spark = null,
+            priceOverride = tick.indexPrice,
+            indicativeIndex = true,
+        )
+
+        assertEquals(101.0, numbers.price!!, 1e-9)
+        assertEquals(-1.0, numbers.changePct!!, 1e-9)
+        assertEquals(-1.0, numbers.absChange!!, 1e-9)
+        assertEquals("-1.00 (1.00%)", absChangeText(numbers.absChange, numbers.changePct, 2))
+    }
+
+    @Test
+    fun `indicative 24h openChange and percentage reconstruction always use ticker last, never indexPrice`() {
+        val noPct = ticker(last = 1.1582, open24h = 1.1573, indexPrice = 1.1572)
+        val fromOpen = tileNumbers(
+            period = SparkPeriod.HOURS_24,
+            ticker = noPct,
+            spark = null,
+            priceOverride = noPct.indexPrice,
+            indicativeIndex = true,
+        )
+        assertEquals((1.1582 - 1.1573) / 1.1573 * 100.0, fromOpen.changePct!!, 1e-9)
+        assertEquals(1.1582 - 1.1573, fromOpen.absChange!!, 1e-9)
+
+        val noOpen = ticker(last = 20_000.0, changePct24h = 0.08, indexPrice = 20_500.0)
+        val reconstructed = tileNumbers(
+            period = SparkPeriod.HOURS_24,
+            ticker = noOpen,
+            spark = null,
+            priceOverride = noOpen.indexPrice,
+            indicativeIndex = true,
+        )
+        val expectedAbs = 20_000.0 - 20_000.0 / 1.0008
+        assertEquals(expectedAbs, reconstructed.absChange!!, 1e-9)
+        assertEquals(0.08, reconstructed.changePct!!, 1e-9)
+    }
+
+    @Test
+    fun `verified index 24h sparkline supplies changePct, absChange, high and low while keeping contract volume`() {
+        val tick = ticker(
+            last = 140.0,
+            open24h = 139.0,
+            high24h = 141.0,
+            low24h = 138.0,
+            volumeBase24h = 500_000.0,
+            changePct24h = 0.72,
+            indexPrice = 142.5,
+        )
+        val indexSpark = Sparkline(
+            points = floatArrayOf(141f, 141.5f, 142f),
+            firstClose = 141.0,
+            lastClose = 142.0,
+            high = 142.2,
+            low = 140.5,
+            volume = 0.0,
+            updatedAt = 1L,
+            history = HistoryState.VERIFIED,
+            priceBasis = PriceBasis.INDEX,
+        ).withLast(tick.indexPrice)
+
+        val numbers = tileNumbers(
+            period = SparkPeriod.HOURS_24,
+            ticker = tick,
+            spark = indexSpark,
+            priceOverride = tick.indexPrice,
+            indicativeIndex = true,
+        )
+
+        assertEquals(142.5, numbers.price!!, 1e-9)
+        assertEquals((142.5 - 141.0) / 141.0 * 100.0, numbers.changePct!!, 1e-9)
+        assertEquals(1.5, numbers.absChange!!, 1e-9)
+        assertEquals(142.5, numbers.high!!, 1e-9)
+        assertEquals(140.5, numbers.low!!, 1e-9)
+        assertTrue(numbers.low <= numbers.price && numbers.price <= numbers.high)
+        assertEquals(500_000.0, numbers.volume!!, 1e-9)
+    }
+
+    @Test
+    fun `verified index non-24h sparkline clears volume and uses index history`() {
+        val tick = ticker(last = 140.0, volumeBase24h = 500_000.0, indexPrice = 142.5)
+        val indexSpark = Sparkline(
+            points = floatArrayOf(145f, 143f, 142f),
+            firstClose = 145.0,
+            lastClose = 142.0,
+            high = 146.0,
+            low = 141.0,
+            volume = 0.0,
+            updatedAt = 1L,
+            history = HistoryState.VERIFIED,
+            priceBasis = PriceBasis.INDEX,
+        ).withLast(tick.indexPrice)
+
+        val numbers = tileNumbers(
+            period = SparkPeriod.DAYS_7,
+            ticker = tick,
+            spark = indexSpark,
+            priceOverride = tick.indexPrice,
+            indicativeIndex = true,
+        )
+
+        assertEquals((142.5 - 145.0) / 145.0 * 100.0, numbers.changePct!!, 1e-9)
+        assertEquals(-2.5, numbers.absChange!!, 1e-9)
+        assertEquals(146.0, numbers.high!!, 1e-9)
+        assertEquals(141.0, numbers.low!!, 1e-9)
+        assertNull(numbers.volume)
+    }
+
+    @Test
+    fun `unverified index sparkline falls back cleanly to Last 24h stats`() {
+        val tick = ticker(
+            last = 1.1582,
+            open24h = 1.1573,
+            high24h = 1.1600,
+            low24h = 1.1560,
+            volumeBase24h = 12_000.0,
+            changePct24h = 0.08,
+            indexPrice = 1.1572,
+        )
+        val cachedIndex = spark(
+            first = 1.1500,
+            last = 1.1572,
+            high = 1.1580,
+            low = 1.1490,
+            volume = 0.0,
+            history = HistoryState.CACHED,
+            priceBasis = PriceBasis.INDEX,
+        )
+
+        val numbers = tileNumbers(
+            period = SparkPeriod.HOURS_24,
+            ticker = tick,
+            spark = cachedIndex,
+            priceOverride = tick.indexPrice,
+            indicativeIndex = true,
+        )
+
+        assertEquals(1.1572, numbers.price!!, 1e-9)
+        assertEquals(0.08, numbers.changePct!!, 1e-9)
+        assertEquals(0.0009, numbers.absChange!!, 1e-9)
+        assertEquals(1.1600, numbers.high!!, 1e-9)
+        assertEquals(1.1560, numbers.low!!, 1e-9)
+    }
+
+    @Test
+    fun `non-24h period with Last sparkline on indicative pair keeps absChange and changePct on the Last window`() {
+        val tick = ticker(last = 100.0, indexPrice = 105.0)
+        val lastSpark = Sparkline(
+            points = floatArrayOf(102f, 101f, 100.5f),
+            firstClose = 102.0,
+            lastClose = 100.5,
+            high = 103.0,
+            low = 99.5,
+            volume = 900.0,
+            updatedAt = 1L,
+            history = HistoryState.VERIFIED,
+            priceBasis = PriceBasis.LAST,
+        ).withLast(tick.last)
+
+        val numbers = tileNumbers(
+            period = SparkPeriod.DAYS_7,
+            ticker = tick,
+            spark = lastSpark,
+            priceOverride = tick.indexPrice,
+            indicativeIndex = true,
+        )
+
+        assertEquals(105.0, numbers.price!!, 1e-9)
+        assertEquals((100.0 - 102.0) / 102.0 * 100.0, numbers.changePct!!, 1e-9)
+        assertEquals(-2.0, numbers.absChange!!, 1e-9)
+        assertEquals("-2.00 (1.96%)", absChangeText(numbers.absChange, numbers.changePct, 2))
+    }
+
+    @Test
+    fun `verified non-forming index sparkline anchors changePct, absChange, high and low to displayed indexPrice`() {
+        val highTick = ticker(
+            last = 140.0,
+            volumeBase24h = 500_000.0,
+            changePct24h = -0.5,
+            indexPrice = 143.0,
+        )
+        val closedBarSpark = Sparkline(
+            points = floatArrayOf(140f, 140.5f, 141f),
+            firstClose = 140.0,
+            lastClose = 141.0,
+            high = 141.5,
+            low = 139.0,
+            volume = null,
+            updatedAt = 1L,
+            history = HistoryState.VERIFIED,
+            forming = false,
+            priceBasis = PriceBasis.INDEX,
+        ).withLast(highTick.indexPrice) // no-op when forming == false
+
+        val highNumbers = tileNumbers(
+            period = SparkPeriod.HOURS_24,
+            ticker = highTick,
+            spark = closedBarSpark,
+            priceOverride = highTick.indexPrice,
+            indicativeIndex = true,
+        )
+        val expectedHighPct = (143.0 - 140.0) / 140.0 * 100.0
+        assertEquals(143.0, highNumbers.price!!, 1e-9)
+        assertEquals(expectedHighPct, highNumbers.changePct!!, 1e-9)
+        assertEquals(
+            expectedHighPct,
+            changePct(SparkPeriod.HOURS_24, highTick, closedBarSpark, highTick.indexPrice, indicativeIndex = true)!!,
+            1e-9,
+        )
+        assertEquals(3.0, highNumbers.absChange!!, 1e-9)
+        assertEquals(143.0, highNumbers.high!!, 1e-9)
+        assertEquals(139.0, highNumbers.low!!, 1e-9)
+        assertTrue(highNumbers.low <= highNumbers.price && highNumbers.price <= highNumbers.high)
+        assertEquals(500_000.0, highNumbers.volume!!, 1e-9)
+
+        // Also clamp low when displayed indexPrice falls below the last closed bar's low.
+        val lowTick = highTick.copy(indexPrice = 138.0)
+        val lowNumbers = tileNumbers(
+            period = SparkPeriod.HOURS_24,
+            ticker = lowTick,
+            spark = closedBarSpark,
+            priceOverride = lowTick.indexPrice,
+            indicativeIndex = true,
+        )
+        assertEquals(138.0, lowNumbers.price!!, 1e-9)
+        assertEquals((138.0 - 140.0) / 140.0 * 100.0, lowNumbers.changePct!!, 1e-9)
+        assertEquals(-2.0, lowNumbers.absChange!!, 1e-9)
+        assertEquals(141.5, lowNumbers.high!!, 1e-9)
+        assertEquals(138.0, lowNumbers.low!!, 1e-9)
+        assertTrue(lowNumbers.low <= lowNumbers.price && lowNumbers.price <= lowNumbers.high)
     }
 }

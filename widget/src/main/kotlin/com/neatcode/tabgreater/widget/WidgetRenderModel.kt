@@ -5,6 +5,7 @@ import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.InstrumentKind
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.core.model.ShrunkPrice
 import com.neatcode.tabgreater.core.model.Ticker
@@ -51,6 +52,10 @@ data class WidgetRenderModel(
     val marketContext: String = "",
     /** True while a TradFi session market is outside regular trading hours (e.g. weekend). */
     val marketClosed: Boolean = false,
+    /** True when [price] is the indicative index price for a TradFi-session market. */
+    val indicativePrice: Boolean = false,
+    /** True when [price] is indicative Index while [change] still comes from contract Last trades. */
+    val statsFromLast: Boolean = false,
 ) {
     /** The market this widget is bound to, or `null` if the stored key no longer parses. */
     val marketKey: MarketKey? get() = MarketKey.parseOrNull(key)
@@ -75,8 +80,14 @@ data class WidgetRenderModel(
         if (isIndex) {
             return listOf("Daily", updatedLabel).filter(String::isNotBlank).joinToString(" · ")
         }
+        val indicativeTag = when {
+            indicativePrice && statsFromLast -> "Idx · Last 24h"
+            indicativePrice -> "Idx"
+            else -> null
+        }
         return listOfNotNull(
             contextForDisplay().takeIf(String::isNotBlank),
+            indicativeTag,
             "Closed".takeIf { marketClosed },
             updatedLabel.takeIf(String::isNotBlank)?.let(updated),
         ).joinToString(" · ")
@@ -152,15 +163,21 @@ internal object WidgetModelFactory {
         historyAnchor: Double? = spark.firstOrNull()?.toDouble(),
         market: Market? = null,
         marketClosed: Boolean = false,
+        indicativeHistory: Boolean = false,
     ): WidgetRenderModel {
         val index = MarketIndex.from(config.key)
+        val usesIndicative = usesIndicativePrice(ticker, market)
         val displayedPrice = displayedPriceOf(ticker, market)
-        val changePct = if (index != null) ticker?.changePct24h else
-            ticker?.let {
-                it.changePct24h
-                    ?: derivedChangePct(displayedPrice ?: it.last, it)
-                    ?: windowChangePct(displayedPrice ?: it.last, historyAnchor)
-            }
+        val usesIndicativeHistory = usesIndicative && indicativeHistory &&
+            historyAnchor != null && historyAnchor > 0.0 && historyAnchor.isFinite()
+        val changePct = when {
+            index != null -> ticker?.changePct24h
+            ticker == null -> null
+            usesIndicativeHistory -> windowChangePct(displayedPrice!!, historyAnchor)
+            else -> ticker.changePct24h
+                ?: derivedChangePct(ticker)
+                ?: windowChangePct(ticker.last, historyAnchor)
+        }
         val precision = pricePrecision ?: PriceFormat.fallbackPrecision(displayedPrice)
         val displayPair = index?.symbol ?: market?.compactWidgetLabel() ?: config.key.fallbackLabel
         val unit = PriceFormat.cardUnit(market?.unit, displayPair)
@@ -192,13 +209,26 @@ internal object WidgetModelFactory {
             hasChange = changePct != null,
             marketContext = market?.let(::contextLabel).orEmpty(),
             marketClosed = marketClosed,
+            indicativePrice = usesIndicative,
+            statsFromLast = usesIndicative && !usesIndicativeHistory && changePct != null,
         )
     }
 
+    /** True when the widget displays the indicative index price instead of the contract last trade. */
+    fun usesIndicativePrice(ticker: Ticker?, market: Market?): Boolean =
+        market?.tradingSchedule == MarketHours.TRADFI_SESSION && ticker?.indexPrice != null
+
     /** Indicative index price for TradFi-session contracts when available, else last trade price. */
     fun displayedPriceOf(ticker: Ticker?, market: Market?): Double? =
-        if (market?.tradingSchedule == MarketHours.TRADFI_SESSION && ticker?.indexPrice != null) {
-            ticker.indexPrice
+        if (usesIndicativePrice(ticker, market)) ticker?.indexPrice else ticker?.last
+
+    /**
+     * Live point that may be grafted onto the forming 24 h sparkline bar without mixing bases:
+     * Index price only onto Index candles, otherwise the contract's Last trade price.
+     */
+    fun sparkLastPriceOf(ticker: Ticker?, market: Market?, sparkBasis: PriceBasis): Double? =
+        if (usesIndicativePrice(ticker, market) && sparkBasis == PriceBasis.INDEX) {
+            ticker?.indexPrice
         } else {
             ticker?.last
         }
@@ -241,11 +271,11 @@ internal object WidgetModelFactory {
         return (price - first) / first * 100.0
     }
 
-    /** Exchanges that only stream `open24h` still get a percentage instead of an em dash. */
-    private fun derivedChangePct(price: Double, ticker: Ticker): Double? {
+    /** Exchanges that only stream `open24h` still get a percentage instead of an em dash (always Last basis). */
+    private fun derivedChangePct(ticker: Ticker): Double? {
         val open = ticker.open24h ?: return null
         if (open <= 0.0 || !open.isFinite()) return null
-        return (price - open) / open * 100.0
+        return (ticker.last - open) / open * 100.0
     }
 
     private fun subscript(count: Int): String {

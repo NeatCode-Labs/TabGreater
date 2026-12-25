@@ -12,6 +12,7 @@ import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.MarketSeriesId
 import com.neatcode.tabgreater.core.model.InstrumentKind
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.SortMode
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.TileSize
@@ -138,9 +139,25 @@ internal fun CandleEntity.toModel(): Candle = Candle(
     volume = volume,
 )
 
-internal fun Candle.toEntity(key: MarketKey, timeframe: Timeframe): CandleEntity = CandleEntity(
+/**
+ * Encodes [timeframe] and [priceBasis] into the `candles.timeframe` key so non-LAST series
+ * (such as TradFi `PriceBasis.INDEX` sparklines) stay isolated from LAST candles without changing
+ * the Room schema or breaking [com.neatcode.tabgreater.core.data.maintenance.CacheMaintenance].
+ */
+internal fun candleCacheTimeframe(timeframe: Timeframe, priceBasis: PriceBasis = PriceBasis.LAST): String =
+    when (priceBasis) {
+        PriceBasis.LAST -> timeframe.id
+        PriceBasis.MARK -> "${timeframe.id}:mark"
+        PriceBasis.INDEX -> "${timeframe.id}:index"
+    }
+
+internal fun Candle.toEntity(
+    key: MarketKey,
+    timeframe: Timeframe,
+    priceBasis: PriceBasis = PriceBasis.LAST,
+): CandleEntity = CandleEntity(
     marketKey = key.value,
-    timeframe = timeframe.id,
+    timeframe = candleCacheTimeframe(timeframe, priceBasis),
     openTime = openTime,
     open = open,
     high = high,

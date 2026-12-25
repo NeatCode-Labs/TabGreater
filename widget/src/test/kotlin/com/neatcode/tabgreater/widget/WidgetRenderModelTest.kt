@@ -4,6 +4,7 @@ import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketHours
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.core.model.TGColors
 import com.neatcode.tabgreater.core.model.Ticker
@@ -292,7 +293,11 @@ class WidgetRenderModelTest {
             """"change":"+1.00%","changeUp":true,"hasData":true,"stale":false,"updatedLabel":"",""" +
             """"backgroundArgb":0,"showSparkline":true}"""
 
-        assertTrue(WidgetJson.format.decodeFromString<WidgetRenderModel>(legacy).hasChange)
+        val decoded = WidgetJson.format.decodeFromString<WidgetRenderModel>(legacy)
+        assertTrue(decoded.hasChange)
+        assertFalse(decoded.indicativePrice)
+        assertFalse(decoded.statsFromLast)
+        assertFalse(decoded.marketClosed)
     }
 
     @Test
@@ -345,7 +350,123 @@ class WidgetRenderModelTest {
         assertEquals("142.5", model.price)
         assertFalse("weekend closure must not dim the widget as stale", model.stale)
         assertTrue(model.marketClosed)
-        assertTrue(model.detailLine { "Updated $it" }.contains("Closed"))
+        assertTrue(model.indicativePrice)
+        assertTrue(model.statsFromLast)
+        val detail = model.detailLine { "Updated $it" }
+        assertTrue(detail.contains("Idx · Last 24h"))
+        assertTrue(detail.contains("Closed"))
+    }
+
+    @Test
+    fun `TradFi widget with verified Index history computes 24h change on Index basis and shows Idx`() {
+        val key = MarketKey("gate:PERP_NVDA/USDT")
+        val market = Market(
+            key = key,
+            nativeSymbol = "NVDA_USDT",
+            pricePrecision = 2,
+            instrumentKind = InstrumentKind.PERPETUAL,
+            displayName = "NVDA/USDT.P",
+            tradingSchedule = MarketHours.TRADFI_SESSION,
+            tradFiGroup = TradFiGroup.STOCKS,
+        )
+        val tick = Ticker(
+            key = key,
+            last = 140.0,
+            indexPrice = 146.0,
+            changePct24h = -2.0,
+            open24h = 143.0,
+            timestamp = NOW,
+        )
+        val model = WidgetModelFactory.build(
+            config = WidgetConfig(key),
+            ticker = tick,
+            pricePrecision = market.pricePrecision,
+            spark = listOf(142f, 144f, 146f),
+            now = NOW,
+            zone = ZoneId.of("UTC"),
+            historyAnchor = 142.0,
+            market = market,
+            marketClosed = true,
+            indicativeHistory = true,
+        )
+
+        assertEquals("146", model.price)
+        // (146 - 142) / 142 * 100 = +2.8169...%
+        assertEquals("+2.82%", model.change)
+        assertTrue(model.changeUp)
+        assertTrue(model.indicativePrice)
+        assertFalse(model.statsFromLast)
+        val detail = model.detailLine { "Updated $it" }
+        assertTrue(detail.contains("Idx"))
+        assertFalse(detail.contains("Last 24h"))
+        assertTrue(detail.contains("Closed"))
+    }
+
+    @Test
+    fun `TradFi widget without Index history never mixes indexPrice with open24h or Last anchor`() {
+        val key = MarketKey("hyperliquid:NVDA/USDC")
+        val market = Market(
+            key = key,
+            nativeSymbol = "xyz:NVDA",
+            pricePrecision = 2,
+            instrumentKind = InstrumentKind.PERPETUAL,
+            displayName = "NVDA/USDC.P",
+            tradingSchedule = MarketHours.TRADFI_SESSION,
+            tradFiGroup = TradFiGroup.STOCKS,
+        )
+        // indexPrice (95) < open24h (100) < last (105): Last change is +5.00%, never -5.00%.
+        val withOpen = WidgetModelFactory.build(
+            config = WidgetConfig(key),
+            ticker = Ticker(key = key, last = 105.0, indexPrice = 95.0, open24h = 100.0, timestamp = NOW),
+            pricePrecision = market.pricePrecision,
+            spark = listOf(100f, 103f, 105f),
+            now = NOW,
+            zone = ZoneId.of("UTC"),
+            market = market,
+            indicativeHistory = false,
+        )
+        assertEquals("95", withOpen.price)
+        assertEquals("+5.00%", withOpen.change)
+        assertTrue(withOpen.changeUp)
+        assertTrue(withOpen.indicativePrice)
+        assertTrue(withOpen.statsFromLast)
+        assertTrue(withOpen.detailLine { "Updated $it" }.contains("Idx · Last 24h"))
+
+        // Without changePct24h or open24h, windowChangePct also uses ticker.last against Last anchor.
+        val withAnchor = WidgetModelFactory.build(
+            config = WidgetConfig(key),
+            ticker = Ticker(key = key, last = 105.0, indexPrice = 95.0, timestamp = NOW),
+            pricePrecision = market.pricePrecision,
+            spark = listOf(100f, 103f, 105f),
+            now = NOW,
+            zone = ZoneId.of("UTC"),
+            historyAnchor = 100.0,
+            market = market,
+            indicativeHistory = false,
+        )
+        assertEquals("95", withAnchor.price)
+        assertEquals("+5.00%", withAnchor.change)
+        assertTrue(withAnchor.changeUp)
+        assertTrue(withAnchor.statsFromLast)
+    }
+
+    @Test
+    fun `sparkLastPriceOf grafts indexPrice only onto Index sparklines and never onto Last candles`() {
+        val key = MarketKey("gate:PERP_NVDA/USDT")
+        val tradFi = Market(
+            key = key,
+            nativeSymbol = "NVDA_USDT",
+            pricePrecision = 2,
+            instrumentKind = InstrumentKind.PERPETUAL,
+            tradingSchedule = MarketHours.TRADFI_SESSION,
+        )
+        val crypto = tradFi.copy(tradingSchedule = MarketHours.ALWAYS_24_7)
+        val tick = Ticker(key = key, last = 140.0, indexPrice = 146.0, timestamp = NOW)
+
+        assertEquals(146.0, WidgetModelFactory.sparkLastPriceOf(tick, tradFi, PriceBasis.INDEX)!!, 0.0)
+        assertEquals(140.0, WidgetModelFactory.sparkLastPriceOf(tick, tradFi, PriceBasis.LAST)!!, 0.0)
+        assertEquals(140.0, WidgetModelFactory.sparkLastPriceOf(tick, crypto, PriceBasis.INDEX)!!, 0.0)
+        assertEquals(140.0, WidgetModelFactory.sparkLastPriceOf(tick, crypto, PriceBasis.LAST)!!, 0.0)
     }
 
     // ---- helpers -------------------------------------------------------------------------
