@@ -18,42 +18,56 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Run unit tests and lint
-        run: ./gradlew test :app:lintFossDebug :app:lintPlayDebug :widget:lintDebug
+        run: |
+          chmod +x gradlew
+          ./gradlew test :app:lintFossDebug :app:lintPlayDebug :widget:lintDebug
 
       - name: Merge play release manifest
         run: ./gradlew :app:processPlayReleaseMainManifest
 
       - name: Verify play manifest permissions
         run: |
-          set -euo pipefail
-          manifest="app/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml"
-          test -f "$manifest"
-          for forbidden in USE_EXACT_ALARM REQUEST_IGNORE_BATTERY_OPTIMIZATIONS POST_NOTIFICATIONS; do
-            if grep -q "android.permission.$forbidden" "$manifest"; then
-              echo "::error::Forbidden permission android.permission.$forbidden found in merged play manifest!"
-              exit 1
-            fi
-          done
-          echo "Merged play manifest verified clean (no USE_EXACT_ALARM, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, or POST_NOTIFICATIONS)."
+          python3 - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          manifest = "app/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml"
+          root = ET.parse(manifest).getroot()
+          ns = "{http://schemas.android.com/apk/res/android}"
+          perms = {
+              el.attrib.get(f"{ns}name", "")
+              for el in root.findall("uses-permission")
+          }
+          forbidden = {
+              "android.permission.USE_EXACT_ALARM",
+              "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+              "android.permission.POST_NOTIFICATIONS",
+          }
+          found = sorted(perms & forbidden)
+          if found:
+              print(f"::error::Forbidden permissions in merged play manifest: {', '.join(found)}")
+              sys.exit(1)
+          print(f"Merged play manifest verified clean ({len(perms)} permissions, 0 forbidden).")
+          PY
 
   chart-regression:
     name: Chart host regression tests
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
 
