@@ -7,7 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.neatcode.tabgreater.core.model.SortMode
@@ -51,7 +52,7 @@ fun FilterChipsRow(
         modifier = modifier
             .fillMaxWidth()
             .background(TG.Background)
-            .height(TGDimens.CHIP_ROW_DP.dp)
+            .heightIn(min = TGDimens.CHIP_ROW_DP.dp)
             .horizontalScroll(rememberScrollState())
             .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -72,12 +73,12 @@ private fun FilterChip(
 ) {
     Row(
         modifier = Modifier
-            .height(TGDimens.CHIP_H_DP.dp)
+            .heightIn(min = TGDimens.CHIP_H_DP.dp)
             .clip(ChipShape)
             .background(TG.ChipFill)
             .border(1.dp, TG.Outline, ChipShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(

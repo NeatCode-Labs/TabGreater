@@ -6,7 +6,6 @@ import android.content.Context
 import com.neatcode.tabgreater.core.data.db.TickerSnapshotDao
 import com.neatcode.tabgreater.core.data.db.TickerSnapshotEntity
 import com.neatcode.tabgreater.core.live.MarketDataRepository
-import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.Ticker
 
@@ -58,7 +57,6 @@ internal class TickerResolver(
     suspend fun resolve(key: MarketKey): Ticker? {
         marketData.currentState(key)?.ticker?.let { return it }
         val live = marketData.latest.value[key]
-        if (key.exchange == ExchangeId.BINGX) return live
         val stored = runCatching { snapshots.get(key.value) }.getOrNull()?.toTicker(key)
         return newest(live, stored)
     }
@@ -84,4 +82,5 @@ internal fun TickerSnapshotEntity.toTicker(key: MarketKey): Ticker = Ticker(
     volumeQuote24h = volumeQuote24h,
     changePct24h = changePct24h,
     timestamp = timestamp,
+    indexPrice = indexPrice,
 )

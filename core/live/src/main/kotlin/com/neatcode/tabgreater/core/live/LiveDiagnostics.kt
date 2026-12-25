@@ -1,8 +1,10 @@
 package com.neatcode.tabgreater.core.live
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -150,11 +152,15 @@ private fun LiveDiagnosticsState.clearErrorOf(what: String?): LiveDiagnosticsSta
 object LiveIntents {
 
     /**
-     * One-tap "allow TabGreater to run in the background" dialog. Play forbids this intent;
-     * a sideloaded personal app is exactly the case the permission exists for.
+     * One-tap "allow TabGreater to run in the background" dialog. Flavor-gated by inspecting the
+     * host app's merged manifest permissions: returns `null` in the Play flavor (which strips
+     * `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) and opens the dialog in the FOSS flavor.
      */
     @SuppressLint("BatteryLife")
     fun requestIgnoreBatteryOptimizations(context: Context): Intent? {
+        if (!hasPermissionInManifest(context, Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)) {
+            return null
+        }
         val power = context.getSystemService(PowerManager::class.java) ?: return null
         if (power.isIgnoringBatteryOptimizations(context.packageName)) return null
         return Intent(
@@ -162,6 +168,19 @@ object LiveIntents {
             Uri.fromParts("package", context.packageName, null),
         )
     }
+
+    private fun hasPermissionInManifest(context: Context, permission: String): Boolean = runCatching {
+        val pkg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+        }
+        pkg.requestedPermissions?.contains(permission) == true
+    }.getOrDefault(false)
 
     /** Fallback list screen, for OEMs that suppress the one-tap dialog. */
     fun batteryOptimizationSettings(): Intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)

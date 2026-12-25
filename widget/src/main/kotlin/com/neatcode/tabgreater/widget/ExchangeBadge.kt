@@ -79,7 +79,7 @@ internal object ExchangeBadgeRenderer {
  * handful of sizes, shared by every widget on the home screen. Glance re-runs the whole
  * composition on every price tick, so without this the badge would be re-rasterised twice a second.
  */
-internal object ExchangeBadgeCache {
+object ExchangeBadgeCache {
 
     private data class Key(val monogram: String, val sidePx: Int, val argb: Int, val strokePx: Float)
 
@@ -89,7 +89,7 @@ internal object ExchangeBadgeCache {
     private val entries = LinkedHashMap<Key, Bitmap>()
 
     @Synchronized
-    fun bitmap(monogram: String, sidePx: Int, argb: Int, strokePx: Float): Bitmap? {
+    internal fun bitmap(monogram: String, sidePx: Int, argb: Int, strokePx: Float): Bitmap? {
         val key = Key(monogram, sidePx, argb, strokePx)
         entries[key]?.let { return it }
         val bitmap = ExchangeBadgeRenderer.render(monogram, sidePx, argb, strokePx) ?: return null
@@ -98,5 +98,11 @@ internal object ExchangeBadgeCache {
         }
         entries[key] = bitmap
         return bitmap
+    }
+
+    /** Drops cached badge bitmaps under memory pressure; next update re-renders them. */
+    @Synchronized
+    fun clear() {
+        entries.clear()
     }
 }

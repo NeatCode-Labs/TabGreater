@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import com.neatcode.tabgreater.core.live.LiveStatus
 import com.neatcode.tabgreater.core.live.MarketDataRepository
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.MarketIndex
@@ -136,10 +137,11 @@ class WatchlistViewModel(
 
     /**
      * The order the user is dragging, applied on top of the database until Room reports exactly
-     * that order. While it is set the grid is also shown as [SortMode.CUSTOM], so dragging inside
-     * a sorted watchlist does not fight the comparator before the drop is persisted.
+     * that order after the finger lifts. While it is set the grid is also shown as
+     * [SortMode.CUSTOM], so dragging inside a sorted watchlist does not fight the comparator
+     * before the drop is persisted.
      */
-    private val pendingOrder = MutableStateFlow<List<Long>?>(null)
+    private val pendingOrder = MutableStateFlow<DragOrder?>(null)
 
     private val watchlistsFlow: StateFlow<List<Watchlist>> = watchlistRepository.observeWatchlists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
@@ -163,17 +165,8 @@ class WatchlistViewModel(
 
     /** [itemsFlow] with the order the finger is currently dragging applied on top. */
     private val orderedItemsFlow: Flow<WatchlistItems> =
-        combine(selectedItemsFlow, pendingOrder) { current, order ->
-            val items = current.items
-            when {
-                order == null -> current
-                // Room caught up with the drop: drop the override and follow the database again.
-                items.sortedBy { it.position }.map { it.id } == order -> {
-                    pendingOrder.value = null
-                    current
-                }
-                else -> current.copy(items = orderItems(items, order))
-            }
+        combine(selectedItemsFlow, pendingOrder) { current, drag ->
+            if (drag == null) current else current.copy(items = orderItems(current.items, drag.ids))
         }
 
     private val keysFlow: StateFlow<Set<MarketKey>> = itemsFlow
@@ -340,7 +333,10 @@ class WatchlistViewModel(
             tileSize = watchlist?.tileSize ?: TileSize.SMALL,
             sort = sort,
             tiles = tiles,
-            liveStatus = if (inputs.tickers.values.any { it.freshness == PriceFreshness.CURRENT }) LiveStatus.LIVE else LiveStatus.CONNECTING,
+            liveStatus = if (inputs.tickers.values.any {
+                    it.freshness == PriceFreshness.CURRENT || it.freshness == PriceFreshness.MARKET_CLOSED
+                }
+            ) LiveStatus.LIVE else LiveStatus.CONNECTING,
             priceRefreshStatus = when {
                 requestedKeys.isEmpty() -> PriceRefreshStatus.EMPTY
                 issues.any { it.kind == PriceIssueKind.ERROR } -> PriceRefreshStatus.ERROR
@@ -444,6 +440,25 @@ class WatchlistViewModel(
         viewModelScope.launch {
             val fallback = watchlistRepository.ensureDefault()
             requestedId.value = settingsStore.selectedWatchlistId.first() ?: fallback
+        }
+        // Prune selected item ids out-of-band whenever items change so `combine` stays pure.
+        viewModelScope.launch {
+            itemsFlow.collect { items ->
+                val alive = items.mapTo(HashSet(items.size)) { it.id }
+                selectedIds.update { selected ->
+                    if (selected.isEmpty() || selected.all { it in alive }) selected else selected.intersect(alive)
+                }
+            }
+        }
+        // Clear the optimistic drag order only after the finger lifts and Room catches up.
+        viewModelScope.launch {
+            combine(selectedWatchlist, selectedItemsFlow, pendingOrder) { list, current, drag ->
+                drag != null && !drag.dragging &&
+                    list?.sort == SortMode.CUSTOM &&
+                    current.items.sortedBy { it.position }.map { it.id } == drag.ids
+            }.collect { caughtUp ->
+                if (caughtUp) pendingOrder.value = null
+            }
         }
         viewModelScope.launch {
             combine(
@@ -681,8 +696,8 @@ class WatchlistViewModel(
      * Nothing is written to the database until [commitOrder].
      */
     fun moveTile(fromIndex: Int, toIndex: Int) {
-        val current = pendingOrder.value ?: uiState.value.tiles.map { it.itemId }
-        pendingOrder.value = moveItem(current, fromIndex, toIndex)
+        val current = pendingOrder.value?.ids ?: uiState.value.tiles.map { it.itemId }
+        pendingOrder.value = DragOrder(moveItem(current, fromIndex, toIndex), dragging = true)
     }
 
     /**
@@ -690,8 +705,9 @@ class WatchlistViewModel(
      * Custom, because the manual order *is* the Custom sort.
      */
     fun commitOrder() {
-        val order = pendingOrder.value ?: return
+        val order = pendingOrder.value?.ids ?: return
         val id = uiState.value.selectedId ?: return
+        pendingOrder.value = DragOrder(order, dragging = false)
         val wasSorted = watchlistsFlow.value.firstOrNull { it.id == id }?.sort != SortMode.CUSTOM
         viewModelScope.launch {
             try {
@@ -728,34 +744,36 @@ class WatchlistViewModel(
         }
     }
 
-    /** Drops ticks whose tile is gone (deleted or moved away) so the action bar cannot lie. */
+    /** Pure intersection for the current emission; state pruning runs in the `itemsFlow` collector. */
     private fun pruneSelection(selected: Set<Long>, tiles: List<TileUiState>): Set<Long> {
         if (selected.isEmpty()) return selected
         val alive = tiles.mapTo(HashSet(tiles.size)) { it.itemId }
-        if (selected.all { it in alive }) return selected
-        return selected.intersect(alive).also { selectedIds.value = it }
+        return if (selected.all { it in alive }) selected else selected.intersect(alive)
     }
 
     private fun buildTiles(inputs: TileInputs, period: SparkPeriod, sort: SortMode, now: Long): List<TileUiState> {
         val rows = inputs.items.map { item ->
             val marketState = inputs.tickers[item.key]
             val ticker = marketState?.ticker
-            // The newest bar is still forming and its close only moves when the exchange pushes a
-            // kline — Kraken sends none until the pair's next trade, MEXC polls once a minute — so
-            // the line follows the live price instead of sitting frozen beside a moving number.
-            val spark = inputs.sparks[item.key]?.withLast(ticker?.last)
             val cardMarket = inputs.markets[item.key]
             val market = cardMarket?.market
+            val usesIndicative = market?.tradingSchedule == MarketHours.TRADFI_SESSION && ticker?.indexPrice != null
+            val displayedPrice = if (usesIndicative) ticker.indexPrice else ticker?.last
+            // The newest bar is still forming and its close only moves when the exchange pushes a
+            // kline, so the line follows the displayed live/indicative price instead of sitting frozen.
+            val spark = inputs.sparks[item.key]?.withLast(displayedPrice)
             val ended = market?.dailyContractEnded(now) == true
             val index = MarketIndex.from(item.key)
             val pair = cardMarket?.label ?: item.key.fallbackLabel
             val isEventOutcome = market?.instrumentKind == InstrumentKind.OUTCOME
             val marketContext = PriceFormat.cardUnit(market?.unit, pair)
             val chartPeriod = MarketIndex.chartPeriod(item.key, period)
-            val numbers = tileNumbers(period, ticker, spark, chartPeriod)
+            val numbers = tileNumbers(period, ticker, spark, chartPeriod, priceOverride = displayedPrice)
             val precision = market?.pricePrecision ?: PriceFormat.fallbackPrecision(numbers.price)
             val chartDays = if (index != null) MarketIndex.chartDays(spark?.points?.size ?: 0) else null
+            val closed = marketState?.freshness == PriceFreshness.MARKET_CLOSED
             val status = when {
+                closed -> "Closed"
                 marketState?.failure == ExchangeFailureKind.MARKET_PAUSED || ticker?.tradingPaused == true -> "Paused"
                 ended -> "Ended"
                 market?.active == false -> "Inactive"
@@ -763,6 +781,7 @@ class WatchlistViewModel(
                 numbers.price == null -> "No data"
                 marketState?.freshness == PriceFreshness.OLD -> "Old"
                 marketState?.freshness != PriceFreshness.CURRENT -> "Cached"
+                usesIndicative -> "Idx"
                 index != null -> "Daily"
                 spark != null && spark.history != HistoryState.VERIFIED -> "History"
                 else -> null
@@ -774,7 +793,7 @@ class WatchlistViewModel(
                 tile = TileUiState(
                     itemId = item.id,
                     key = item.key,
-                    exchangeLabel = item.key.exchange.displayName.uppercase(),
+                    exchangeLabel = item.key.exchange.displayName.uppercase(java.util.Locale.ROOT),
                     pair = pair,
                     marketContext = marketContext,
                     isEventOutcome = isEventOutcome,
@@ -799,8 +818,12 @@ class WatchlistViewModel(
                         ).joinToString(" · ")
                     } else if (ended) {
                         "This daily contract has ended. Any displayed price belongs to that contract."
+                    } else if (closed) {
+                        if (usesIndicative) "Market closed · showing indicative index price"
+                        else "Market closed · showing latest session price"
                     } else listOfNotNull(
                         if (market?.active == false) "Market is inactive" else null,
+                        if (usesIndicative) "Showing indicative index price" else null,
                         when (marketState?.freshness) {
                             PriceFreshness.OLD -> if (item.key.exchange == ExchangeId.HYPERLIQUID)
                                 "Showing an earlier trade price" else "Showing an earlier price update"
@@ -861,6 +884,11 @@ private data class WatchlistItems(
     val items: List<WatchlistItem>,
 )
 
+private data class DragOrder(
+    val ids: List<Long>,
+    val dragging: Boolean,
+)
+
 private data class SparklineInputs(
     val period: SparkPeriod?,
     val values: Map<MarketKey, Sparkline>,
@@ -915,6 +943,7 @@ private fun priceIssues(inputs: TileInputs, refresh: RefreshUi, now: Long): List
         val cardMarket = inputs.markets[item.key]
         if (cardMarket?.market?.let { !it.active || it.dailyContractEnded(now) } == true) return@mapNotNull null
         val state = inputs.tickers[item.key]
+        if (state?.freshness == PriceFreshness.MARKET_CLOSED) return@mapNotNull null
         if (state?.failure == ExchangeFailureKind.MARKET_PAUSED || state?.ticker?.tradingPaused == true) return@mapNotNull null
         val marker = refresh.failedAtConfirmation[item.key]
         val failedRetry = marker != null &&

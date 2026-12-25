@@ -50,11 +50,13 @@ interface ChartPreferences {
 class ChartSettingsStore internal constructor(
     private val store: DataStore<Preferences>,
     private val indices: Boolean,
+    private val reference: Boolean = false,
 ) : ChartPreferences {
-    constructor(context: Context, indices: Boolean = false) : this(context.chartSettingsDataStore, indices)
+    constructor(context: Context, indices: Boolean = false, reference: Boolean = false) :
+        this(context.chartSettingsDataStore, indices || reference, reference)
 
     // Share drawing preferences, but never let a sampled series change a trading pair's setup.
-    private val prefix = if (indices) "indices_" else ""
+    private val prefix = if (reference) "reference_" else if (indices) "indices_" else ""
     private val timeframeKey = stringPreferencesKey(prefix + "timeframe")
     private val candleKey = stringPreferencesKey(prefix + "candle_type")
     private val scaleKey = booleanPreferencesKey(prefix + "log_scale")
@@ -71,7 +73,7 @@ class ChartSettingsStore internal constructor(
     override val settings: Flow<ChartSettings> = data.map { prefs ->
         ChartSettings(
             timeframe = prefs[timeframeKey]?.let { id -> Timeframe.entries.firstOrNull { it.id == id } }
-                ?: if (indices) Timeframe.D1 else ChartSettings.DEFAULT.timeframe,
+                ?: if (reference) Timeframe.MN1 else if (indices) Timeframe.D1 else ChartSettings.DEFAULT.timeframe,
             candleType = CandleType.fromNameOrDefault(prefs[candleKey]),
             logScale = prefs[scaleKey] ?: ChartSettings.DEFAULT.logScale,
             indicators = indicators(prefs),

@@ -49,6 +49,6 @@ class SleepTickKeysTest {
     }
 
     private companion object {
-        val KEYS = setOf(MarketKey("kraken:BTC/EUR"))
+        val KEYS = setOf(MarketKey("gate:BTC/EUR"))
     }
 }

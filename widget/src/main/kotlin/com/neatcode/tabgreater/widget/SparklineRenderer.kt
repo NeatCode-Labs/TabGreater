@@ -32,6 +32,13 @@ internal object SparklineRenderer {
     const val MAX_HEIGHT_PX = 320
 
     /**
+     * Translucent widgets require `ARGB_8888` (4 B/px vs 2 B/px for `RGB_565`). Capping them at
+     * 480 × 240 keeps each parcelled bitmap ≤ 460 KB, safely below Android's 1 MB Binder limit.
+     */
+    const val MAX_TRANSLUCENT_WIDTH_PX = 480
+    const val MAX_TRANSLUCENT_HEIGHT_PX = 240
+
+    /**
      * @param backgroundArgb the widget background the sparkline sits on. Fully opaque backgrounds
      *   get an `RGB_565` bitmap with that colour baked in; a translucent background needs a
      *   translucent bitmap, so it falls back to `ARGB_8888`.
@@ -46,14 +53,16 @@ internal object SparklineRenderer {
         strokePx: Float,
         fillAlpha: Float = TGDimens.SPARK_FILL_ALPHA,
     ): Bitmap? {
-        val width = widthPx.coerceIn(1, MAX_WIDTH_PX)
-        val height = heightPx.coerceIn(1, MAX_HEIGHT_PX)
+        val opaque = Color.alpha(backgroundArgb) == 255
+        val maxW = if (opaque) MAX_WIDTH_PX else MAX_TRANSLUCENT_WIDTH_PX
+        val maxH = if (opaque) MAX_HEIGHT_PX else MAX_TRANSLUCENT_HEIGHT_PX
+        val width = widthPx.coerceIn(1, maxW)
+        val height = heightPx.coerceIn(1, maxH)
         if (values.size < 2 || widthPx < 2 || heightPx < 2) return null
 
         val points = SparklinePath.points(values, width.toFloat(), height.toFloat(), strokePx)
         if (points.isEmpty()) return null
 
-        val opaque = Color.alpha(backgroundArgb) == 255
         val config = if (opaque) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
         // ARGB_8888 bitmaps start fully transparent, which is exactly what a translucent
         // widget background needs; an opaque one gets that colour painted in first.
@@ -108,7 +117,7 @@ internal object SparklineRenderer {
  * pixel size and the colours means a price tick reuses the raster, while a resize, a colour change
  * or a new candle window re-renders it.
  */
-internal object SparklineCache {
+object SparklineCache {
 
     private data class Key(
         val widthPx: Int,
@@ -124,7 +133,7 @@ internal object SparklineCache {
     private val entries = HashMap<Int, Entry>()
 
     @Synchronized
-    fun bitmap(
+    internal fun bitmap(
         widgetId: Int,
         values: FloatArray,
         widthPx: Int,
@@ -149,7 +158,13 @@ internal object SparklineCache {
 
     /** Called when the host drops a widget, so a deleted instance does not pin its raster. */
     @Synchronized
-    fun forget(widgetId: Int) {
+    internal fun forget(widgetId: Int) {
         entries.remove(widgetId)
+    }
+
+    /** Drops cached sparkline bitmaps under memory pressure; next update re-renders them. */
+    @Synchronized
+    fun clear() {
+        entries.clear()
     }
 }

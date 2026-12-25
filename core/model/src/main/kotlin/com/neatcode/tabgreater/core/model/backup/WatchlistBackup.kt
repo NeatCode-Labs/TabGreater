@@ -91,8 +91,8 @@ object WatchlistBackupCodec {
         if (backup.format != WatchlistBackup.FORMAT) {
             throw BackupFormatException("Unexpected format '${backup.format}'")
         }
-        if (backup.version > WatchlistBackup.VERSION) {
-            throw BackupFormatException("Backup version ${backup.version} is newer than this app supports")
+        if (backup.version <= 0 || backup.version > WatchlistBackup.VERSION) {
+            throw BackupFormatException("Unsupported backup version ${backup.version}")
         }
         backup
     }
@@ -103,11 +103,11 @@ object WatchlistBackupCodec {
     /** `"#FFFFBF66"` → `0xFFFFBF66`; `"#FFBF66"` (no alpha) is treated as opaque. `null` when malformed. */
     fun parseArgb(text: String): Long? {
         val hex = text.trim().removePrefix("#")
-        val value = when (hex.length) {
-            8 -> hex.toLongOrNull(16)
-            6 -> hex.toLongOrNull(16)?.let { it or 0xFF000000L }
-            else -> null
-        }
-        return value
+        if ((hex.length != 6 && hex.length != 8) || !hex.all(::isAsciiHex)) return null
+        val parsed = hex.toLongOrNull(16) ?: return null
+        return if (hex.length == 6) parsed or 0xFF000000L else parsed
     }
+
+    private fun isAsciiHex(c: Char): Boolean =
+        c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
 }

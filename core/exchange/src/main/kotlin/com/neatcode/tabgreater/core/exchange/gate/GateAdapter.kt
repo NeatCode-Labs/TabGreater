@@ -1,33 +1,43 @@
 package com.neatcode.tabgreater.core.exchange.gate
 
 import com.neatcode.tabgreater.core.exchange.CandlePage
-import com.neatcode.tabgreater.core.exchange.TickerBatch
-import com.neatcode.tabgreater.core.exchange.tickerBatches
-import com.neatcode.tabgreater.core.exchange.tickerBatch
-import com.neatcode.tabgreater.core.exchange.ExchangeRequests
-import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
+import com.neatcode.tabgreater.core.exchange.DerivativesData
 import com.neatcode.tabgreater.core.exchange.ExchangeAdapter
 import com.neatcode.tabgreater.core.exchange.ExchangeHttpException
+import com.neatcode.tabgreater.core.exchange.ExchangeRequests
 import com.neatcode.tabgreater.core.exchange.ExchangeUnavailableException
+import com.neatcode.tabgreater.core.exchange.MarketSnapshot
+import com.neatcode.tabgreater.core.exchange.SingleFlight
+import com.neatcode.tabgreater.core.exchange.TickerBatch
+import com.neatcode.tabgreater.core.exchange.ohlc.CandleAggregator
 import com.neatcode.tabgreater.core.exchange.ratelimit.TokenBucket
+import com.neatcode.tabgreater.core.exchange.tickerBatch
+import com.neatcode.tabgreater.core.exchange.tickerBatches
 import com.neatcode.tabgreater.core.exchange.ws.ExchangeSocket
 import com.neatcode.tabgreater.core.exchange.ws.SocketState
 import com.neatcode.tabgreater.core.exchange.ws.SubscriptionBook
 import com.neatcode.tabgreater.core.model.Candle
+import com.neatcode.tabgreater.core.model.DerivativesMetrics
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.Ticker
 import com.neatcode.tabgreater.core.model.Timeframe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,12 +62,12 @@ import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Gate.io spot adapter over the public v4 API (`/api/v4/spot/...`), which needs no API key.
+ * Gate.io Spot (`/api/v4/spot/...`) and USDT Futures (`/api/v4/futures/usdt/...`) adapter over
+ * public keyless v4 endpoints.
  *
- * REST runs on [Dispatchers.IO] and is paced by one [TokenBucket] per endpoint path, because Gate
- * counts its 200 requests / 10 s public limit per endpoint. Live data goes through a single
- * [ExchangeSocket] shared by every collector of this adapter and reference-counted per stream key
- * by a [SubscriptionBook], so the socket exists only while something is collecting.
+ * Spot and Futures keep separate [ExchangeSocket] and [SubscriptionBook] instances so Spot lives on
+ * `wss://api.gateio.ws/ws/v4/` (`spot.ping`) and Futures lives on
+ * `wss://fx-ws.gateio.ws/v4/ws/usdt` (`futures.ping`).
  */
 class GateAdapter(
     private val client: OkHttpClient,
@@ -69,37 +79,57 @@ class GateAdapter(
     private val clock: () -> Long = System::currentTimeMillis,
     archiveBase: String? = GateHistory.BASE.takeIf { restBase == DEFAULT_REST_BASE },
     private val bucketFactory: () -> TokenBucket = { TokenBucket(REST_CAPACITY, REST_REFILL_PER_SECOND) },
-) : ExchangeAdapter {
+    private val futuresRestBase: String? = DEFAULT_REST_BASE.takeIf { restBase == DEFAULT_REST_BASE },
+    private val futuresWsBase: String = if (wsBase == DEFAULT_WS_BASE) DEFAULT_FUTURES_WS_BASE else wsBase,
+) : ExchangeAdapter, DerivativesData {
     private val history = archiveBase?.let { GateHistory(client, it) }
 
     override val id: ExchangeId = ExchangeId.GATE
 
-    /**
-     * Gate serves every timeframe the app shows natively: `7d` bars are Monday-aligned and `30d`
-     * bars open on the 1st of each month, so no client-side aggregation is needed.
-     */
     override val nativeTimeframes: Set<Timeframe> = Timeframe.entries.toSet()
 
     private val json = Json { ignoreUnknownKeys = true }
 
     private val buckets = ConcurrentHashMap<String, TokenBucket>()
+    private val quantoByContract = ConcurrentHashMap<String, Double>()
+    private val quantoFlight = SingleFlight<Unit, Unit>()
+    @Volatile
+    private var quantoLoaded = false
 
-    private val socketLock = Any()
-    private var socket: ExchangeSocket? = null
-    private var keepaliveJob: Job? = null
+    // Spot socket state
+    private val spotSocketLock = Any()
+    private var spotSocket: ExchangeSocket? = null
+    private var spotKeepaliveJob: Job? = null
+    private val spotBook = SubscriptionBook(scope = scope, onFlush = ::flushSpotCommands)
 
-    private val book = SubscriptionBook(scope = scope, onFlush = ::flushCommands)
+    // Futures socket state
+    private val futuresSocketLock = Any()
+    private var futuresSocket: ExchangeSocket? = null
+    private var futuresKeepaliveJob: Job? = null
+    private val futuresBook = SubscriptionBook(scope = scope, onFlush = ::flushFuturesCommands)
 
     // ---------------------------------------------------------------- REST
 
-    // Request and JSON decode both run on Dispatchers.IO: callers may be on the main thread and the
-    // pair list alone is ~2 200 entries.
-    override suspend fun listMarkets(): List<Market> = withContext(Dispatchers.IO) {
-        val pairs = json.decodeFromString<List<CurrencyPairDto>>(get(PATH_CURRENCY_PAIRS))
+    override suspend fun listMarkets(): List<Market> = listMarketSnapshot().markets
+
+    override suspend fun listMarketSnapshot(): MarketSnapshot = coroutineScope {
+        val fBase = futuresRestBase ?: return@coroutineScope MarketSnapshot(listSpotMarkets())
+        val spot = async { attempt { listSpotMarkets().also { check(it.isNotEmpty()) { "Empty Gate spot catalogue" } } } }
+        val futures = async { attempt { listFuturesMarkets(fBase).also { check(it.isNotEmpty()) { "Empty Gate futures catalogue" } } } }
+        val spotResult = spot.await().onFailure { logger("${id.id}: spot catalogue failed: ${it.message}") }
+        val futuresResult = futures.await().onFailure { logger("${id.id}: futures catalogue failed: ${it.message}") }
+        if (spotResult.isFailure && futuresResult.isFailure) spotResult.getOrThrow()
+        MarketSnapshot(
+            spotResult.getOrNull().orEmpty() + futuresResult.getOrNull().orEmpty(),
+            isComplete = spotResult.isSuccess && futuresResult.isSuccess,
+        )
+    }
+
+    private suspend fun listSpotMarkets(): List<Market> = withContext(Dispatchers.IO) {
+        val pairs = json.decodeFromString<List<CurrencyPairDto>>(get(restBase, PATH_CURRENCY_PAIRS))
         val underlyings = currencyUnderlyings()
         pairs.asSequence()
             .filter { it.tradeStatus == STATUS_TRADABLE }
-            // Gate lists pairs with non-ASCII bases (e.g. "龙虾_USDT") that no other layer can key.
             .filter { SYMBOL_PART.matches(it.base) && SYMBOL_PART.matches(it.quote) }
             .map { dto ->
                 Market(
@@ -114,11 +144,36 @@ class GateAdapter(
             .toList()
     }
 
-    /** Optional exchange aliases allow a search by the underlying symbol as well as the spot pair. */
+    private suspend fun listFuturesMarkets(base: String): List<Market> = withContext(Dispatchers.IO) {
+        val contracts = json.decodeFromString<List<GateFuturesContractDto>>(get(base, PATH_FUTURES_CONTRACTS))
+        val markets = contracts.mapNotNull { dto ->
+            val (market, quanto) = dto.toMarketOrNull() ?: return@mapNotNull null
+            quantoByContract[dto.name] = quanto
+            market
+        }
+        if (markets.isNotEmpty()) quantoLoaded = true
+        markets
+    }
+
+    /**
+     * Cold restarts read the cached catalogue from Room without calling [listMarkets], leaving
+     * [quantoByContract] empty. Populate multipliers lazily once per process before scaling any
+     * futures volume or open interest so contracts with `quanto_multiplier != 1` never inflate.
+     */
+    private suspend fun ensureFuturesQuanto(contracts: Collection<String>) {
+        if (contracts.isEmpty() || quantoLoaded || contracts.all { quantoByContract.containsKey(it) }) return
+        val fBase = futuresRestBase ?: return
+        quantoFlight.run(Unit) {
+            if (quantoLoaded || contracts.all { quantoByContract.containsKey(it) }) return@run
+            attempt { listFuturesMarkets(fBase) }
+                .onFailure { logger("${id.id}: lazy futures quanto load failed: ${it.message}") }
+        }
+    }
+
     private suspend fun currencyUnderlyings(): Map<String, String> {
         repeat(CURRENCIES_ATTEMPTS) { attempt ->
             try {
-                return json.decodeFromString<List<CurrencyDto>>(get(PATH_CURRENCIES))
+                return json.decodeFromString<List<CurrencyDto>>(get(restBase, PATH_CURRENCIES))
                     .mapNotNull { currency ->
                         currency.tokenizedSecurityInfo?.underlying?.takeIf(String::isNotBlank)?.let { currency.currency to it }
                     }.toMap()
@@ -131,35 +186,78 @@ class GateAdapter(
         return emptyMap()
     }
 
-    /**
-     * Gate has no multi-symbol ticker query: either one request per pair or one big request for all
-     * ~2 200 tickers (~540 KB). [ALL_TICKERS_THRESHOLD] is where the single big response gets cheaper.
-     */
-    override suspend fun fetchTickerBatch(markets: List<Market>): TickerBatch =
-        if (markets.size <= ALL_TICKERS_THRESHOLD) tickerBatches(markets.map { listOf(it) }, ::fetchTickers)
-        else tickerBatch(markets) { fetchTickers(markets) }
+    override suspend fun fetchTickerBatch(markets: List<Market>): TickerBatch = coroutineScope {
+        val (futures, spots) = markets.distinctBy(Market::key).partition(Market::isGateFuture)
+        if (futures.isEmpty()) return@coroutineScope fetchSpotTickerBatch(spots)
+        if (spots.isEmpty()) return@coroutineScope fetchFuturesTickerBatch(futures)
+        val spotTask = async { fetchSpotTickerBatch(spots) }
+        val futuresTask = async { fetchFuturesTickerBatch(futures) }
+        val spotBatch = spotTask.await()
+        val futuresBatch = futuresTask.await()
+        TickerBatch(
+            spotBatch.values + futuresBatch.values,
+            spotBatch.failures + futuresBatch.failures,
+            spotBatch.missing + futuresBatch.missing,
+        )
+    }
 
-    override suspend fun fetchTickers(markets: List<Market>): List<Ticker> = withContext(Dispatchers.IO) {
+    private suspend fun fetchSpotTickerBatch(markets: List<Market>): TickerBatch =
+        if (markets.isEmpty()) TickerBatch()
+        else if (markets.size <= ALL_TICKERS_THRESHOLD) tickerBatches(markets.map { listOf(it) }, ::fetchSpotTickers)
+        else tickerBatch(markets) { fetchSpotTickers(markets) }
+
+    private suspend fun fetchFuturesTickerBatch(markets: List<Market>): TickerBatch =
+        if (markets.isEmpty()) TickerBatch()
+        else if (markets.size <= ALL_TICKERS_THRESHOLD) tickerBatches(markets.map { listOf(it) }, ::fetchFuturesTickers)
+        else tickerBatch(markets) { fetchFuturesTickers(markets) }
+
+    override suspend fun fetchTickers(markets: List<Market>): List<Ticker> {
+        val batch = fetchTickerBatch(markets)
+        if (batch.values.isEmpty()) batch.failures.values.firstOrNull()?.let { throw it }
+        return batch.values.values.toList()
+    }
+
+    private suspend fun fetchSpotTickers(markets: List<Market>): List<Ticker> = withContext(Dispatchers.IO) {
         if (markets.isEmpty()) return@withContext emptyList()
         val byNativeSymbol = markets.associateBy { it.nativeSymbol }
         val dtos = if (markets.size <= ALL_TICKERS_THRESHOLD) {
             markets.flatMap { market ->
-                decodeTickers(get(PATH_TICKERS, listOf(PARAM_CURRENCY_PAIR to market.nativeSymbol)))
+                decodeSpotTickers(get(restBase, PATH_TICKERS, listOf(PARAM_CURRENCY_PAIR to market.nativeSymbol)))
             }
         } else {
-            decodeTickers(get(PATH_TICKERS))
+            decodeSpotTickers(get(restBase, PATH_TICKERS))
         }
-        val now = System.currentTimeMillis()
+        val now = clock()
         dtos.mapNotNull { dto -> byNativeSymbol[dto.currencyPair]?.let { dto.toTicker(it.key, now) } }
+    }
+
+    private suspend fun fetchFuturesTickers(markets: List<Market>): List<Ticker> = withContext(Dispatchers.IO) {
+        if (markets.isEmpty()) return@withContext emptyList()
+        val fBase = requireFuturesRestBase()
+        ensureFuturesQuanto(markets.map(Market::nativeSymbol))
+        val byContract = markets.associateBy { it.nativeSymbol }
+        val dtos = if (markets.size <= ALL_TICKERS_THRESHOLD) {
+            markets.flatMap { market ->
+                decodeFuturesTickers(get(fBase, PATH_FUTURES_TICKERS, listOf(PARAM_CONTRACT to market.nativeSymbol)))
+            }
+        } else {
+            decodeFuturesTickers(get(fBase, PATH_FUTURES_TICKERS))
+        }
+        val now = clock()
+        dtos.mapNotNull { dto ->
+            byContract[dto.contract]?.let { market ->
+                dto.toTicker(market.key, now, quantoFor(market.nativeSymbol))
+            }
+        }
     }
 
     override suspend fun fetchChartPage(
         market: Market, timeframe: Timeframe, endTime: Long?, limit: Int,
     ): CandlePage = withContext(Dispatchers.IO) {
-        // Gate rejects the entire request if its *start* is over 10,000 intervals ago.
+        if (market.isGateFuture) {
+            return@withContext fetchFuturesChartPage(market, PriceBasis.LAST, timeframe, endTime, limit)
+        }
         val step = timeframe.millis
-        // Gate counts the forming candle and rounds the start down. The next older
-        // bucket is rejected even when the targeted page contains just one candle.
         val floor = (clock() / step - (HISTORY_BARS - 2)) * step
         val archive = history?.takeIf { GateHistory.supported(timeframe) }
         if (endTime != null && endTime <= floor) {
@@ -167,16 +265,52 @@ class GateAdapter(
         }
         val count = if (endTime == null) limit else minOf(limit.toLong(), (endTime - floor) / step).toInt()
         val rows = try {
-            fetchOHLCV(market, timeframe, endTime, count)
+            fetchSpotOHLCV(market, timeframe, endTime, count)
         } catch (e: ExchangeHttpException) {
-            // The server clock can cross the boundary while the last page is in flight.
             if (endTime == null || e.code != 400 || !e.message.orEmpty().contains("Candlestick too long ago")) throw e
             return@withContext archive?.before(market, timeframe, endTime, limit) ?: CandlePage(emptyList(), false)
         }
         CandlePage(rows, archive != null || (rows.firstOrNull()?.openTime ?: 0L) > floor)
     }
 
+    private suspend fun fetchFuturesChartPage(
+        market: Market,
+        source: PriceBasis,
+        timeframe: Timeframe,
+        endTime: Long?,
+        limit: Int,
+    ): CandlePage {
+        val archive = history?.takeIf { source == PriceBasis.LAST && GateHistory.supported(timeframe) }
+        val effectiveStep = if (timeframe == Timeframe.MN1) Timeframe.D1.millis else timeframe.millis
+        val floor = (clock() / effectiveStep - (HISTORY_BARS - 2)) * effectiveStep
+        if (endTime != null && endTime <= floor) {
+            if (archive != null) ensureFuturesQuanto(listOf(market.nativeSymbol))
+            return archive?.before(market, timeframe, endTime, limit, quantoFor(market.nativeSymbol))
+                ?: CandlePage(emptyList(), false)
+        }
+        val rows = try {
+            fetchFuturesOHLCV(market, source, timeframe, endTime, limit)
+        } catch (e: ExchangeHttpException) {
+            if (endTime == null || e.code != 400 || !e.message.orEmpty().contains("Candlestick too long ago")) throw e
+            if (archive != null) ensureFuturesQuanto(listOf(market.nativeSymbol))
+            return archive?.before(market, timeframe, endTime, limit, quantoFor(market.nativeSymbol))
+                ?: CandlePage(emptyList(), false)
+        }
+        return CandlePage(rows, archive != null || (rows.firstOrNull()?.openTime ?: 0L) > floor)
+    }
+
     override suspend fun fetchOHLCV(
+        market: Market,
+        timeframe: Timeframe,
+        endTime: Long?,
+        limit: Int,
+    ): List<Candle> = if (market.isGateFuture) {
+        fetchFuturesOHLCV(market, PriceBasis.LAST, timeframe, endTime, limit)
+    } else {
+        fetchSpotOHLCV(market, timeframe, endTime, limit)
+    }
+
+    private suspend fun fetchSpotOHLCV(
         market: Market,
         timeframe: Timeframe,
         endTime: Long?,
@@ -185,33 +319,426 @@ class GateAdapter(
         val count = limit.coerceIn(1, MAX_CANDLES)
         val query = mutableListOf(
             PARAM_CURRENCY_PAIR to market.nativeSymbol,
-            PARAM_INTERVAL to intervalOf(timeframe),
+            PARAM_INTERVAL to spotIntervalOf(timeframe),
         )
         if (endTime == null) {
             query += PARAM_LIMIT to count.toString()
         } else {
-            // The range and limit parameters are mutually exclusive.
             val start = (endTime - count * timeframe.millis).coerceAtLeast(MILLIS_PER_SECOND)
             query += PARAM_FROM to (start / MILLIS_PER_SECOND).toString()
             query += PARAM_TO to ((endTime - 1) / MILLIS_PER_SECOND).toString()
         }
-        val body = get(PATH_CANDLESTICKS, query)
+        val body = get(restBase, PATH_CANDLESTICKS, query)
         json.parseToJsonElement(body).jsonArray.mapNotNull { row -> rowToCandle(row.jsonArray) }
             .filter { endTime == null || it.openTime < endTime }.takeLast(count)
     }
 
-    private fun decodeTickers(body: String): List<GateTickerDto> = json.decodeFromString(body)
+    private suspend fun fetchFuturesOHLCV(
+        market: Market,
+        source: PriceBasis,
+        timeframe: Timeframe,
+        endTime: Long?,
+        limit: Int,
+    ): List<Candle> = withContext(Dispatchers.IO) {
+        if (timeframe == Timeframe.MN1) {
+            // Gate Futures does NOT support 30d; aggregate monthly bars client-side from 1d.
+            val desiredMonths = limit.coerceIn(1, MAX_MONTHLY_BARS)
+            val dailyLimit = (desiredMonths * 32).coerceIn(32, MAX_FUTURES_CANDLES)
+            val daily = fetchFuturesNativeOHLCV(market, source, Timeframe.D1, endTime, dailyLimit)
+            return@withContext CandleAggregator.aggregate(daily, Timeframe.D1, Timeframe.MN1)
+                .filter { endTime == null || it.openTime < endTime }
+                .takeLast(desiredMonths)
+        }
+        fetchFuturesNativeOHLCV(market, source, timeframe, endTime, limit)
+    }
 
-    private suspend fun get(path: String, query: List<Pair<String, String>> = emptyList()): String =
+    private suspend fun fetchFuturesNativeOHLCV(
+        market: Market,
+        source: PriceBasis,
+        timeframe: Timeframe,
+        endTime: Long?,
+        limit: Int,
+    ): List<Candle> {
+        val fBase = requireFuturesRestBase()
+        val count = limit.coerceIn(1, MAX_FUTURES_CANDLES)
+        val contractParam = gateFuturesContractParam(market.nativeSymbol, source)
+        val query = mutableListOf(
+            PARAM_CONTRACT to contractParam,
+            PARAM_INTERVAL to futuresIntervalOf(timeframe),
+        )
+        if (endTime == null) {
+            query += PARAM_LIMIT to count.toString()
+        } else {
+            val start = (endTime - count * timeframe.millis).coerceAtLeast(MILLIS_PER_SECOND)
+            query += PARAM_FROM to (start / MILLIS_PER_SECOND).toString()
+            query += PARAM_TO to ((endTime - 1) / MILLIS_PER_SECOND).toString()
+        }
+        val body = get(fBase, PATH_FUTURES_CANDLESTICKS, query)
+        val dtos = json.decodeFromString<List<GateFuturesCandleDto>>(body)
+        if (source == PriceBasis.LAST) ensureFuturesQuanto(listOf(market.nativeSymbol))
+        val quanto = quantoFor(market.nativeSymbol)
+        val now = clock()
+        return dtos.mapNotNull { it.toCandle(source, quanto, timeframe.millis, now) }
+            .filter { endTime == null || it.openTime < endTime }
+            .sortedBy(Candle::openTime)
+            .takeLast(count)
+    }
+
+    // --------------------------------------------------------- DerivativesData
+
+    override fun watchMetrics(market: Market): Flow<DerivativesMetrics> = channelFlow {
+        require(market.exchange == id && market.isGateFuture) { "Expected a Gate.io USDT perpetual" }
+        val state = MutableStateFlow(DerivativesMetrics())
+        ensureFuturesQuanto(listOf(market.nativeSymbol))
+        val key = tickerKey(market.nativeSymbol)
+        val (activeSocket, fresh) = acquireFutures(listOf(key))
+        try {
+            launch {
+                activeSocket.messages
+                    .onSubscription { futuresBook.queueSubscribe(fresh) }
+                    .collect { text ->
+                        val (root, items) = futuresUpdates(text, CHANNEL_FUTURES_TICKERS) ?: return@collect
+                        val time = eventTime(root)
+                        for (item in items) {
+                            val dto = decodeOrNull<GateFuturesTickerDto>(item) ?: continue
+                            if (dto.contract != market.nativeSymbol) continue
+                            dto.toMetrics(time, quantoFor(market.nativeSymbol))?.let { update ->
+                                state.update { prev ->
+                                    if ((update.priceTimestamp ?: 0L) < (prev.priceTimestamp ?: 0L)) prev else update
+                                }
+                            }
+                        }
+                    }
+            }
+            launch {
+                val fBase = futuresRestBase ?: return@launch
+                while (isActive) {
+                    val age = clock() - (state.value.priceTimestamp ?: 0L)
+                    if (age >= METRICS_STALE_MS) {
+                        attempt {
+                            decodeFuturesTickers(get(fBase, PATH_FUTURES_TICKERS, listOf(PARAM_CONTRACT to market.nativeSymbol)))
+                                .firstOrNull { it.contract == market.nativeSymbol }
+                                ?.toMetrics(clock(), quantoFor(market.nativeSymbol))
+                        }.getOrNull()?.let { update ->
+                            state.update { prev ->
+                                if ((update.priceTimestamp ?: 0L) < (prev.priceTimestamp ?: 0L)) prev else update
+                            }
+                        }
+                    }
+                    delay(METRICS_STALE_MS)
+                }
+            }
+            state.collect { if (it.priceTimestamp != null) send(it) }
+        } finally {
+            releaseFutures(listOf(key))
+        }
+    }
+
+    override suspend fun fetchPriceCandles(
+        market: Market,
+        source: PriceBasis,
+        timeframe: Timeframe,
+        endTime: Long?,
+        limit: Int,
+    ): List<Candle> {
+        require(market.exchange == id && market.isGateFuture) { "Expected a Gate.io USDT perpetual" }
+        return fetchFuturesChartPage(market, source, timeframe, endTime, limit).candles
+    }
+
+    override fun watchPriceCandles(
+        market: Market,
+        source: PriceBasis,
+        timeframe: Timeframe,
+    ): Flow<Candle> {
+        require(market.exchange == id && market.isGateFuture) { "Expected a Gate.io USDT perpetual" }
+        return watchFuturesKlines(market, source, timeframe)
+    }
+
+    // ------------------------------------------------------------ WebSocket
+
+    override fun watchTickers(markets: List<Market>): Flow<Ticker> {
+        val (futures, spots) = markets.partition(Market::isGateFuture)
+        if (futures.isEmpty()) return watchSpotTickers(spots)
+        if (spots.isEmpty()) return watchFuturesTickers(futures)
+        return merge(watchSpotTickers(spots), watchFuturesTickers(futures))
+    }
+
+    private fun watchSpotTickers(markets: List<Market>): Flow<Ticker> = channelFlow {
+        val marketsByPair = LinkedHashMap<String, Market>()
+        for (market in markets) marketsByPair[market.nativeSymbol] = market
+        if (marketsByPair.isEmpty()) awaitCancellation()
+        val keys = marketsByPair.keys.map(::tickerKey)
+        val (activeSocket, fresh) = acquireSpot(keys)
+        try {
+            activeSocket.messages
+                .onSubscription { spotBook.queueSubscribe(fresh) }
+                .collect { text ->
+                    val (root, result) = spotUpdate(text, CHANNEL_TICKERS) ?: return@collect
+                    val dto = decodeOrNull<GateTickerDto>(result) ?: return@collect
+                    val market = marketsByPair[dto.currencyPair] ?: return@collect
+                    val ticker = dto.toTicker(market.key, eventTime(root)) ?: return@collect
+                    this@channelFlow.send(ticker)
+                }
+        } finally {
+            releaseSpot(keys)
+        }
+    }
+
+    private fun watchFuturesTickers(markets: List<Market>): Flow<Ticker> = channelFlow {
+        val marketsByContract = LinkedHashMap<String, Market>()
+        for (market in markets) marketsByContract[market.nativeSymbol] = market
+        if (marketsByContract.isEmpty()) awaitCancellation()
+        ensureFuturesQuanto(marketsByContract.keys)
+        val keys = marketsByContract.keys.map(::tickerKey)
+        val (activeSocket, fresh) = acquireFutures(keys)
+        try {
+            activeSocket.messages
+                .onSubscription { futuresBook.queueSubscribe(fresh) }
+                .collect { text ->
+                    val (root, items) = futuresUpdates(text, CHANNEL_FUTURES_TICKERS) ?: return@collect
+                    val time = eventTime(root)
+                    for (item in items) {
+                        val dto = decodeOrNull<GateFuturesTickerDto>(item) ?: continue
+                        val market = marketsByContract[dto.contract] ?: continue
+                        val ticker = dto.toTicker(market.key, time, quantoFor(market.nativeSymbol)) ?: continue
+                        this@channelFlow.send(ticker)
+                    }
+                }
+        } finally {
+            releaseFutures(keys)
+        }
+    }
+
+    override fun watchKlines(market: Market, timeframe: Timeframe): Flow<Candle> =
+        if (market.isGateFuture) watchFuturesKlines(market, PriceBasis.LAST, timeframe)
+        else watchSpotKlines(market, timeframe)
+
+    private fun watchSpotKlines(market: Market, timeframe: Timeframe): Flow<Candle> = channelFlow {
+        val stream = candleStream(spotIntervalOf(timeframe), market.nativeSymbol)
+        val key = candleKey(stream)
+        val (activeSocket, fresh) = acquireSpot(listOf(key))
+        try {
+            activeSocket.messages
+                .onSubscription { spotBook.queueSubscribe(fresh) }
+                .collect { text ->
+                    val (_, result) = spotUpdate(text, CHANNEL_CANDLES) ?: return@collect
+                    if (stringOf(result, FIELD_NAME) != stream) return@collect
+                    val candle = resultToCandle(result) ?: return@collect
+                    this@channelFlow.send(candle)
+                }
+        } finally {
+            releaseSpot(listOf(key))
+        }
+    }
+
+    private fun watchFuturesKlines(
+        market: Market,
+        source: PriceBasis,
+        timeframe: Timeframe,
+    ): Flow<Candle> = channelFlow {
+        val contractParam = gateFuturesContractParam(market.nativeSymbol, source)
+        val wireFrame = if (timeframe == Timeframe.MN1) Timeframe.D1 else timeframe
+        val interval = futuresIntervalOf(wireFrame)
+        val stream = candleStream(interval, contractParam)
+        val key = candleKey(stream)
+        if (source == PriceBasis.LAST) ensureFuturesQuanto(listOf(market.nativeSymbol))
+        val monthlyBuffer = if (timeframe == Timeframe.MN1) LinkedHashMap<Long, Candle>() else null
+        if (monthlyBuffer != null) {
+            val monthStart = CandleAggregator.bucketStart(clock(), Timeframe.MN1)
+            attempt { fetchFuturesNativeOHLCV(market, source, Timeframe.D1, null, 35) }.getOrNull()
+                ?.filter { it.openTime >= monthStart }
+                ?.forEach { monthlyBuffer[it.openTime] = it }
+        }
+        val (activeSocket, fresh) = acquireFutures(listOf(key))
+        try {
+            activeSocket.messages
+                .onSubscription { futuresBook.queueSubscribe(fresh) }
+                .collect { text ->
+                    val (_, items) = futuresUpdates(text, CHANNEL_FUTURES_CANDLES) ?: return@collect
+                    for (item in items) {
+                        if (stringOf(item, FIELD_NAME) != stream) continue
+                        val candle = gateFuturesWsCandle(item, source, quantoFor(market.nativeSymbol)) ?: continue
+                        if (monthlyBuffer == null) {
+                            this@channelFlow.send(candle)
+                        } else {
+                            val monthStart = CandleAggregator.bucketStart(candle.openTime, Timeframe.MN1)
+                            monthlyBuffer.keys.removeAll { it < monthStart }
+                            monthlyBuffer[candle.openTime] = candle
+                            val merged = CandleAggregator.aggregate(
+                                monthlyBuffer.values.sortedBy(Candle::openTime),
+                                Timeframe.D1,
+                                Timeframe.MN1,
+                            ).lastOrNull()
+                            if (merged != null) this@channelFlow.send(merged)
+                        }
+                    }
+                }
+        } finally {
+            releaseFutures(listOf(key))
+        }
+    }
+
+    // --------------------------------------------------- Socket Management
+
+    private fun acquireSpot(keys: Collection<String>): Pair<ExchangeSocket, List<String>> =
+        synchronized(spotSocketLock) {
+            val acquired = spotBook.acquire(keys)
+            val current = spotSocket ?: createSocket(wsBase, id.id, CHANNEL_PING, spotSocketLock, spotBook) {
+                spotSocket
+            }.also {
+                spotSocket = it
+                it.connect()
+                spotKeepaliveJob = launchKeepalive(it, CHANNEL_PING)
+            }
+            current to acquired.fresh
+        }
+
+    private fun releaseSpot(keys: Collection<String>) {
+        var closing: ExchangeSocket? = null
+        val released = synchronized(spotSocketLock) {
+            val dropped = spotBook.release(keys)
+            if (dropped.isEmpty) {
+                closing = spotSocket
+                spotSocket = null
+                spotKeepaliveJob?.cancel()
+                spotKeepaliveJob = null
+                spotBook.clearPending()
+            }
+            dropped
+        }
+        val target = closing
+        logger("${id.id}: release ${keys.size} key(s), ${spotBook.active.size} left, closeSocket=${target != null}")
+        if (target != null) {
+            target.close()
+        } else if (released.gone.isNotEmpty()) {
+            spotBook.queueUnsubscribe(released.gone)
+        }
+    }
+
+    private fun acquireFutures(keys: Collection<String>): Pair<ExchangeSocket, List<String>> =
+        synchronized(futuresSocketLock) {
+            val acquired = futuresBook.acquire(keys)
+            val current = futuresSocket ?: createSocket(
+                futuresWsBase, "${id.id}-futures", CHANNEL_FUTURES_PING, futuresSocketLock, futuresBook,
+            ) { futuresSocket }.also {
+                futuresSocket = it
+                it.connect()
+                futuresKeepaliveJob = launchKeepalive(it, CHANNEL_FUTURES_PING)
+            }
+            current to acquired.fresh
+        }
+
+    private fun releaseFutures(keys: Collection<String>) {
+        var closing: ExchangeSocket? = null
+        val released = synchronized(futuresSocketLock) {
+            val dropped = futuresBook.release(keys)
+            if (dropped.isEmpty) {
+                closing = futuresSocket
+                futuresSocket = null
+                futuresKeepaliveJob?.cancel()
+                futuresKeepaliveJob = null
+                futuresBook.clearPending()
+            }
+            dropped
+        }
+        val target = closing
+        if (target != null) {
+            target.close()
+        } else if (released.gone.isNotEmpty()) {
+            futuresBook.queueUnsubscribe(released.gone)
+        }
+    }
+
+    private fun createSocket(
+        url: String,
+        name: String,
+        pingChannel: String,
+        lock: Any,
+        book: SubscriptionBook,
+        currentSocket: () -> ExchangeSocket?,
+    ): ExchangeSocket {
+        val created = ExchangeSocket(
+            client = client,
+            url = url,
+            name = name,
+            scope = scope,
+            maxLifetimeMs = 0,
+            pingIntervalMs = null,
+            minSendGapMs = MIN_SEND_GAP_MS,
+            logger = logger,
+        )
+        created.onReconnected = {
+            if (synchronized(lock) { currentSocket() === created }) book.resubscribeAll()
+        }
+        return created
+    }
+
+    private fun launchKeepalive(target: ExchangeSocket, pingChannel: String): Job = scope.launch {
+        while (isActive) {
+            delay(pingIntervalMs)
+            if (target.state.value != SocketState.OPEN) continue
+            target.sendOnCurrentSession(
+                buildJsonObject {
+                    put(FIELD_TIME, System.currentTimeMillis() / MILLIS_PER_SECOND)
+                    put(FIELD_CHANNEL, pingChannel)
+                }.toString(),
+            )
+        }
+    }
+
+    private fun flushSpotCommands(subscribe: List<String>, unsubscribe: List<String>) {
+        val target = synchronized(spotSocketLock) { spotSocket } ?: return
+        send(target, unsubscribe, EVENT_UNSUBSCRIBE, CHANNEL_TICKERS, CHANNEL_CANDLES)
+        send(target, subscribe, EVENT_SUBSCRIBE, CHANNEL_TICKERS, CHANNEL_CANDLES)
+    }
+
+    private fun flushFuturesCommands(subscribe: List<String>, unsubscribe: List<String>) {
+        val target = synchronized(futuresSocketLock) { futuresSocket } ?: return
+        send(target, unsubscribe, EVENT_UNSUBSCRIBE, CHANNEL_FUTURES_TICKERS, CHANNEL_FUTURES_CANDLES)
+        send(target, subscribe, EVENT_SUBSCRIBE, CHANNEL_FUTURES_TICKERS, CHANNEL_FUTURES_CANDLES)
+    }
+
+    private fun send(
+        target: ExchangeSocket,
+        keys: List<String>,
+        event: String,
+        tickerChannel: String,
+        candleChannel: String,
+    ) {
+        val pairs = keys.filter { it.startsWith(KEY_TICKERS) }.map { it.removePrefix(KEY_TICKERS) }
+        for (batch in pairs.chunked(MAX_PAIRS_PER_FRAME)) {
+            target.send(commandFrame(tickerChannel, event, batch))
+        }
+        for (key in keys.filter { it.startsWith(KEY_CANDLES) }) {
+            val stream = key.removePrefix(KEY_CANDLES)
+            target.send(
+                commandFrame(candleChannel, event, listOf(stream.substringBefore('_'), stream.substringAfter('_'))),
+            )
+        }
+    }
+
+    private fun commandFrame(channel: String, event: String, payload: List<String>): String = buildJsonObject {
+        put(FIELD_TIME, System.currentTimeMillis() / MILLIS_PER_SECOND)
+        put(FIELD_CHANNEL, channel)
+        put(FIELD_EVENT, event)
+        putJsonArray(FIELD_PAYLOAD) { for (item in payload) add(item) }
+    }.toString()
+
+    // --------------------------------------------------- HTTP & Parsing
+
+    private fun decodeSpotTickers(body: String): List<GateTickerDto> = json.decodeFromString(body)
+
+    private fun decodeFuturesTickers(body: String): List<GateFuturesTickerDto> = json.decodeFromString(body)
+
+    private suspend fun get(base: String, path: String, query: List<Pair<String, String>> = emptyList()): String =
         withContext(Dispatchers.IO) {
             buckets.computeIfAbsent(path) { bucketFactory() }.acquire()
-            val url = (restBase.trimEnd('/') + path).toHttpUrl().newBuilder()
+            val url = (base.trimEnd('/') + path).toHttpUrl().newBuilder()
             for ((name, value) in query) url.addQueryParameter(name, value)
             val request = Request.Builder().url(url.build()).get().build()
             ExchangeRequests.execute(id, client, request, ::errorFor).body
         }
 
-    /** Gate reports failures as `{"label":"INVALID_CURRENCY","message":"..."}` with a 4xx status. */
     private fun errorFor(response: Response, body: String): Exception {
         val code = response.code
         val detail = body.take(ERROR_BODY_CHARS)
@@ -221,7 +748,6 @@ class GateAdapter(
             code == HTTP_UNAVAILABLE_FOR_LEGAL_REASONS ->
                 ExchangeUnavailableException(id, "Gate is unavailable in this region (HTTP $code): $detail")
 
-            // Gate answers geo-blocked IPs with 403 and a FORBIDDEN/IP_FORBIDDEN label.
             code == HTTP_FORBIDDEN && label?.contains(LABEL_FORBIDDEN) == true ->
                 ExchangeUnavailableException(id, "Gate is unavailable in this region (HTTP $code$labelSuffix): $detail")
 
@@ -240,161 +766,7 @@ class GateAdapter(
         return stringOf(root, FIELD_LABEL)
     }
 
-    // ------------------------------------------------------------ WebSocket
-
-    override fun watchTickers(markets: List<Market>): Flow<Ticker> = channelFlow {
-        val marketsByPair = LinkedHashMap<String, Market>()
-        for (market in markets) marketsByPair[market.nativeSymbol] = market
-        // The live repository reads a completed flow as a dropped feed and restarts it with backoff,
-        // so an empty market set has to idle until the collector leaves instead of completing.
-        if (marketsByPair.isEmpty()) awaitCancellation()
-        val keys = marketsByPair.keys.map(::tickerKey)
-        val (activeSocket, fresh) = acquire(keys)
-        try {
-            activeSocket.messages
-                .onSubscription { book.queueSubscribe(fresh) }
-                .collect { text ->
-                    val (root, result) = update(text, CHANNEL_TICKERS) ?: return@collect
-                    val dto = decodeOrNull<GateTickerDto>(result) ?: return@collect
-                    val market = marketsByPair[dto.currencyPair] ?: return@collect
-                    val ticker = dto.toTicker(market.key, eventTime(root)) ?: return@collect
-                    this@channelFlow.send(ticker)
-                }
-        } finally {
-            release(keys)
-        }
-    }
-
-    override fun watchKlines(market: Market, timeframe: Timeframe): Flow<Candle> = channelFlow {
-        val stream = candleStream(intervalOf(timeframe), market.nativeSymbol)
-        val key = candleKey(stream)
-        val (activeSocket, fresh) = acquire(listOf(key))
-        try {
-            activeSocket.messages
-                .onSubscription { book.queueSubscribe(fresh) }
-                .collect { text ->
-                    val (_, result) = update(text, CHANNEL_CANDLES) ?: return@collect
-                    if (stringOf(result, FIELD_NAME) != stream) return@collect
-                    val candle = resultToCandle(result) ?: return@collect
-                    this@channelFlow.send(candle)
-                }
-        } finally {
-            release(listOf(key))
-        }
-    }
-
-    /** Adds a reference to every key and returns the shared socket plus the keys new to it. */
-    private fun acquire(keys: Collection<String>): Pair<ExchangeSocket, List<String>> =
-        synchronized(socketLock) {
-            val acquired = book.acquire(keys)
-            val current = socket ?: createSocket().also {
-                socket = it
-                it.connect()
-                keepaliveJob = launchKeepalive(it)
-            }
-            current to acquired.fresh
-        }
-
-    /** Drops a reference from every key, unsubscribing and finally closing the socket. */
-    private fun release(keys: Collection<String>) {
-        var closing: ExchangeSocket? = null
-        // Dropping the references and deciding about the socket must be atomic against [acquire],
-        // or a collector arriving right now would be handed a socket this call then closes.
-        val released = synchronized(socketLock) {
-            val dropped = book.release(keys)
-            if (dropped.isEmpty) {
-                // Nothing else is listening: drop the socket instead of unsubscribing key by key.
-                closing = socket
-                socket = null
-                keepaliveJob?.cancel()
-                keepaliveJob = null
-                // Clearing the queue belongs under this lock too: the next collector takes it, builds
-                // a fresh socket and queues its subscribe, which this teardown must not wipe.
-                book.clearPending()
-            }
-            dropped
-        }
-        val target = closing
-        logger("${id.id}: release ${keys.size} key(s), ${book.active.size} left, closeSocket=${target != null}")
-        // Closing blocks on the socket's own lock, so it stays outside [socketLock].
-        if (target != null) {
-            target.close()
-        } else if (released.gone.isNotEmpty()) {
-            book.queueUnsubscribe(released.gone)
-        }
-    }
-
-    private fun createSocket(): ExchangeSocket {
-        val created = ExchangeSocket(
-            client = client,
-            url = wsBase,
-            name = id.id,
-            scope = scope,
-            // Gate keeps a connection alive indefinitely as long as it is pinged, and it answers our
-            // application-level ping, so neither proactive recycling nor OkHttp ping frames apply.
-            maxLifetimeMs = 0,
-            pingIntervalMs = null,
-            minSendGapMs = MIN_SEND_GAP_MS,
-            logger = logger,
-        )
-        created.onReconnected = {
-            // A discarded socket whose handshake completed late must not touch the live book.
-            if (synchronized(socketLock) { socket === created }) book.resubscribeAll()
-        }
-        return created
-    }
-
-    /** Gate closes connections that stay idle, so ping for exactly as long as the socket lives. */
-    private fun launchKeepalive(target: ExchangeSocket): Job = scope.launch {
-        while (isActive) {
-            delay(pingIntervalMs)
-            // Pings queued while the socket is down would carry a stale time and, worse, push the
-            // post-reconnect resubscribe behind a backlog of them in the paced sender.
-            if (target.state.value != SocketState.OPEN) continue
-            target.send(
-                buildJsonObject {
-                    put(FIELD_TIME, System.currentTimeMillis() / MILLIS_PER_SECOND)
-                    put(FIELD_CHANNEL, CHANNEL_PING)
-                }.toString(),
-            )
-        }
-    }
-
-    /**
-     * Turns the net command lists into Gate frames: every ticker pair fits in one `payload` list
-     * (chunked at [MAX_PAIRS_PER_FRAME]), while candles take exactly one `[interval, pair]` frame each.
-     */
-    private fun flushCommands(subscribe: List<String>, unsubscribe: List<String>) {
-        val target = synchronized(socketLock) { socket } ?: return
-        send(target, unsubscribe, EVENT_UNSUBSCRIBE)
-        send(target, subscribe, EVENT_SUBSCRIBE)
-    }
-
-    private fun send(target: ExchangeSocket, keys: List<String>, event: String) {
-        val pairs = keys.filter { it.startsWith(KEY_TICKERS) }.map { it.removePrefix(KEY_TICKERS) }
-        for (batch in pairs.chunked(MAX_PAIRS_PER_FRAME)) {
-            target.send(commandFrame(CHANNEL_TICKERS, event, batch))
-        }
-        for (key in keys.filter { it.startsWith(KEY_CANDLES) }) {
-            val stream = key.removePrefix(KEY_CANDLES)
-            target.send(
-                commandFrame(CHANNEL_CANDLES, event, listOf(stream.substringBefore('_'), stream.substringAfter('_'))),
-            )
-        }
-    }
-
-    private fun commandFrame(channel: String, event: String, payload: List<String>): String = buildJsonObject {
-        put(FIELD_TIME, System.currentTimeMillis() / MILLIS_PER_SECOND)
-        put(FIELD_CHANNEL, channel)
-        put(FIELD_EVENT, event)
-        putJsonArray(FIELD_PAYLOAD) { for (item in payload) add(item) }
-    }.toString()
-
-    /**
-     * Root + `result` of an `update` frame on [channel], or `null` for anything else: acks (logged
-     * when they carry an error), pongs, frames of another channel and garbage never throw.
-     */
-    private fun update(text: String, channel: String): Pair<JsonObject, JsonObject>? {
+    private fun spotUpdate(text: String, channel: String): Pair<JsonObject, JsonObject>? {
         val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return null
         if (stringOf(root, FIELD_CHANNEL) != channel) return null
         if (stringOf(root, FIELD_EVENT) != EVENT_UPDATE) {
@@ -406,19 +778,33 @@ class GateAdapter(
         return root to result
     }
 
+    /** Gate Futures WS wraps `result` as a `JsonArray` of objects (even for single updates). */
+    private fun futuresUpdates(text: String, channel: String): Pair<JsonObject, List<JsonObject>>? {
+        val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return null
+        if (stringOf(root, FIELD_CHANNEL) != channel) return null
+        if (stringOf(root, FIELD_EVENT) != EVENT_UPDATE) {
+            val error = root[FIELD_ERROR] as? JsonObject
+            if (error != null) logger("${id.id}: $channel ${stringOf(root, FIELD_EVENT)} rejected: $error")
+            return null
+        }
+        val items = when (val result = root[FIELD_RESULT]) {
+            is JsonArray -> result.mapNotNull { it as? JsonObject }
+            is JsonObject -> listOf(result)
+            else -> emptyList()
+        }
+        if (items.isEmpty()) return null
+        return root to items
+    }
+
     private fun eventTime(root: JsonObject): Long {
         (root[FIELD_TIME_MS] as? JsonPrimitive)?.longOrNull?.let { return it }
         (root[FIELD_TIME] as? JsonPrimitive)?.longOrNull?.let { return it * MILLIS_PER_SECOND }
-        return System.currentTimeMillis()
+        return clock()
     }
 
     private inline fun <reified T> decodeOrNull(element: JsonObject): T? =
         runCatching { json.decodeFromJsonElement<T>(element) }.getOrNull()
 
-    /**
-     * A REST candlestick row is `[time_sec, quote_volume, close, high, low, open, base_volume, closed]`,
-     * all strings — note the c/h/l/o order, which is not the usual o/h/l/c.
-     */
     private fun rowToCandle(cells: JsonArray): Candle? {
         if (cells.size <= IDX_BASE_VOLUME) return null
         val seconds = contentOf(cells, IDX_TIME)?.toLongOrNull() ?: return null
@@ -429,12 +815,10 @@ class GateAdapter(
             low = contentOf(cells, IDX_LOW)?.toDoubleOrNull() ?: return null,
             close = contentOf(cells, IDX_CLOSE)?.toDoubleOrNull() ?: return null,
             volume = contentOf(cells, IDX_BASE_VOLUME)?.toDoubleOrNull() ?: return null,
-            // Historical rows always carry the flag; treat a missing one as a finished bar.
             closed = contentOf(cells, IDX_WINDOW_CLOSED)?.toBooleanStrictOrNull() ?: true,
         )
     }
 
-    /** Live bar: `a` is the base-asset amount (`v` is quote volume) and `w` the window-closed flag. */
     private fun resultToCandle(result: JsonObject): Candle? {
         val seconds = contentOf(result, FIELD_BAR_TIME)?.toLongOrNull() ?: return null
         return Candle(
@@ -451,7 +835,6 @@ class GateAdapter(
     private fun stringOf(obj: JsonObject, name: String): String? =
         (obj[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
-    /** Raw text of a primitive, quoted or not — Gate sends numbers as strings but booleans bare. */
     private fun contentOf(obj: JsonObject, name: String): String? = (obj[name] as? JsonPrimitive)?.content
 
     private fun contentOf(cells: JsonArray, index: Int): String? =
@@ -463,7 +846,12 @@ class GateAdapter(
 
     private fun candleStream(interval: String, pair: String): String = "${interval}_$pair"
 
-    private fun intervalOf(timeframe: Timeframe): String = when (timeframe) {
+    private fun quantoFor(contract: String): Double = quantoByContract[contract] ?: 1.0
+
+    private fun requireFuturesRestBase(): String =
+        futuresRestBase ?: error("Gate.io futures REST endpoint was not configured")
+
+    private fun spotIntervalOf(timeframe: Timeframe): String = when (timeframe) {
         Timeframe.M1 -> "1m"
         Timeframe.M5 -> "5m"
         Timeframe.M15 -> "15m"
@@ -471,41 +859,64 @@ class GateAdapter(
         Timeframe.H1 -> "1h"
         Timeframe.H4 -> "4h"
         Timeframe.D1 -> "1d"
-        // Gate rejects "1M" and treats "1w" as a rolling week: "7d" is Monday-aligned, "30d" calendar-monthly.
         Timeframe.W1 -> "7d"
         Timeframe.MN1 -> "30d"
     }
 
-    /** Gate publishes decimals, not an increment: `precision = 1` means a tick of `0.1`. */
+    /** Gate Futures supports `1w` natively and does NOT support `30d` (`MN1` aggregates from `1d`). */
+    private fun futuresIntervalOf(timeframe: Timeframe): String = when (timeframe) {
+        Timeframe.M1 -> "1m"
+        Timeframe.M5 -> "5m"
+        Timeframe.M15 -> "15m"
+        Timeframe.M30 -> "30m"
+        Timeframe.H1 -> "1h"
+        Timeframe.H4 -> "4h"
+        Timeframe.D1 -> "1d"
+        Timeframe.W1 -> "1w"
+        Timeframe.MN1 -> error("Gate Futures does not serve 1M natively; aggregate from 1d")
+    }
+
     private fun tickSizeOf(precision: Int): Double =
         BigDecimal.ONE.movePointLeft(precision.coerceAtLeast(0)).toDouble()
+
+    private suspend inline fun <T> attempt(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
 
     companion object {
         const val DEFAULT_REST_BASE: String = "https://api.gateio.ws"
         const val DEFAULT_WS_BASE: String = "wss://api.gateio.ws/ws/v4/"
+        const val DEFAULT_FUTURES_WS_BASE: String = "wss://fx-ws.gateio.ws/v4/ws/usdt"
 
-        /** Public limit: 200 requests / 10 s per endpoint per IP. */
         const val REST_CAPACITY: Double = 200.0
         const val REST_REFILL_PER_SECOND: Double = 20.0
-
-        /** Gate hangs up on connections that send nothing for a while. */
         const val PING_INTERVAL_MS: Long = 15_000
-
-        /** Above this many markets the single all-tickers response beats one request per pair. */
         const val ALL_TICKERS_THRESHOLD: Int = 25
 
         private const val MAX_CANDLES = 1000
+        private const val MAX_FUTURES_CANDLES = 2000
+        private const val MAX_MONTHLY_BARS = 60
         private const val HISTORY_BARS = 10_000
         private const val MAX_PAIRS_PER_FRAME = 50
         private const val CURRENCIES_ATTEMPTS = 2
         private const val MIN_SEND_GAP_MS = 100L
         private const val MILLIS_PER_SECOND = 1000L
+        private const val METRICS_STALE_MS = 15_000L
 
         private const val PATH_CURRENCY_PAIRS = "/api/v4/spot/currency_pairs"
         private const val PATH_CURRENCIES = "/api/v4/spot/currencies"
         private const val PATH_TICKERS = "/api/v4/spot/tickers"
         private const val PATH_CANDLESTICKS = "/api/v4/spot/candlesticks"
+        private const val PATH_FUTURES_CONTRACTS = "/api/v4/futures/usdt/contracts"
+        private const val PATH_FUTURES_TICKERS = "/api/v4/futures/usdt/tickers"
+        private const val PATH_FUTURES_CANDLESTICKS = "/api/v4/futures/usdt/candlesticks"
+
         private const val PARAM_CURRENCY_PAIR = "currency_pair"
+        private const val PARAM_CONTRACT = "contract"
         private const val PARAM_INTERVAL = "interval"
         private const val PARAM_LIMIT = "limit"
         private const val PARAM_FROM = "from"
@@ -524,6 +935,9 @@ class GateAdapter(
         private const val CHANNEL_TICKERS = "spot.tickers"
         private const val CHANNEL_CANDLES = "spot.candlesticks"
         private const val CHANNEL_PING = "spot.ping"
+        private const val CHANNEL_FUTURES_TICKERS = "futures.tickers"
+        private const val CHANNEL_FUTURES_CANDLES = "futures.candlesticks"
+        private const val CHANNEL_FUTURES_PING = "futures.ping"
         private const val EVENT_SUBSCRIBE = "subscribe"
         private const val EVENT_UNSUBSCRIBE = "unsubscribe"
         private const val EVENT_UPDATE = "update"
@@ -557,21 +971,18 @@ class GateAdapter(
     }
 }
 
-// ------------------------------------------------------------------- DTOs
+// ------------------------------------------------------------------- Spot DTOs
 
 @Serializable
 private data class CurrencyPairDto(
     val id: String,
     val base: String = "",
     val quote: String = "",
-    /** Price decimals, e.g. `1` for BTC_USDT and `9` for PEPE_USDT. */
     val precision: Int = 0,
     @SerialName("trade_status") val tradeStatus: String = "",
-    /** `"Tesla xStock"`, `"Apple Ondo Tokenized"`: the display name supplied by Gate. */
     @SerialName("base_name") val baseName: String? = null,
 )
 
-/** `GET /spot/currencies` row; optional underlying symbol for search. */
 @Serializable
 private data class CurrencyDto(
     val currency: String = "",
@@ -581,7 +992,6 @@ private data class CurrencyDto(
 @Serializable
 private data class TokenizedSecurityInfoDto(val underlying: String? = null)
 
-/** Shared by `GET /spot/tickers` and the `spot.tickers` stream — Gate sends the same fields on both. */
 @Serializable
 private data class GateTickerDto(
     @SerialName("currency_pair") val currencyPair: String = "",
@@ -595,17 +1005,13 @@ private data class GateTickerDto(
     @SerialName("low_24h") val low24h: String? = null,
 )
 
-private const val PERCENT = 100.0
-
 private fun GateTickerDto.toTicker(key: MarketKey, timestamp: Long): Ticker? {
-    val last = last.toDoubleOrNull() ?: return null
+    val lastVal = last.toDoubleOrNull() ?: return null
     val changePct = changePercentage?.toDoubleOrNull()
-    // The open is derived first: when it cannot be derived the change it came from is unusable too,
-    // so both stay null rather than showing a percentage no open price can back.
-    val open = openFromChange(last, changePct)
+    val open = gateOpenFromChange(lastVal, changePct)
     return Ticker(
         key = key,
-        last = last,
+        last = lastVal,
         open24h = open,
         high24h = high24h?.toDoubleOrNull(),
         low24h = low24h?.toDoubleOrNull(),
@@ -616,16 +1022,4 @@ private fun GateTickerDto.toTicker(key: MarketKey, timestamp: Long): Ticker? {
         ask = lowestAsk?.toDoubleOrNull(),
         timestamp = timestamp,
     )
-}
-
-/**
- * Gate publishes the signed 24 h change but no open price. Deriving the open from it keeps the
- * tiles and the live path consistent instead of mixing two sources of truth. A change of exactly
- * −100 % (or a zero last price, as on never-traded pairs) leaves no usable open, which the app
- * treats as unknown together with the percentage.
- */
-private fun openFromChange(last: Double, changePct: Double?): Double? {
-    if (changePct == null || last == 0.0) return null
-    val factor = 1 + changePct / PERCENT
-    return if (factor <= 0.0) null else last / factor
 }

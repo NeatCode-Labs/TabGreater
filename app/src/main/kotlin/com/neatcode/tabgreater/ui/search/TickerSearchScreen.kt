@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldDecorator
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -52,8 +54,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.neatcode.tabgreater.R
+import com.neatcode.tabgreater.core.exchange.reference.Reference
+import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.TradFiGroup
 import com.neatcode.tabgreater.ui.contextLabel
 import com.neatcode.tabgreater.ui.displayLabel
 import com.neatcode.tabgreater.ui.components.ExchangeGlyph
@@ -62,6 +67,7 @@ import com.neatcode.tabgreater.ui.components.TGPillButton
 import com.neatcode.tabgreater.ui.components.TGTopBar
 import com.neatcode.tabgreater.ui.theme.TG
 import com.neatcode.tabgreater.ui.theme.TGType
+import java.util.Locale
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 import java.text.DateFormat
@@ -78,13 +84,16 @@ import java.util.Date
 fun TickerSearchScreen(
     watchlistId: Long,
     onBack: () -> Unit,
+    onOpenBroadDollar: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenBisDollar: () -> Unit = {},
     viewModel: TickerSearchViewModel = koinViewModel { parametersOf(watchlistId) },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val textFieldState = rememberTextFieldState()
     val resultsListState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
+    val expiryFormat = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
     val keyboard = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
@@ -167,7 +176,9 @@ fun TickerSearchScreen(
                 .imePadding()
                 .navigationBarsPadding(),
         ) {
-            if (state.results.isEmpty()) {
+            val showFed = state.showBroadDollar()
+            val showBis = state.showBisDollar()
+            if (state.results.isEmpty() && !showFed && !showBis) {
                 if (!state.pending || state.loading) {
                     Column(
                         modifier = Modifier.align(Alignment.Center),
@@ -187,10 +198,27 @@ fun TickerSearchScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 72.dp),
                 ) {
+                    if (showFed) {
+                        item(key = Reference.BroadDollar.key.value) {
+                            BroadDollarResult {
+                                keyboard?.hide()
+                                onOpenBroadDollar()
+                            }
+                        }
+                    }
+                    if (showBis) {
+                        item(key = Reference.BisDollar.key.value) {
+                            BisDollarResult {
+                                keyboard?.hide()
+                                onOpenBisDollar()
+                            }
+                        }
+                    }
                     items(state.results, key = { it.key.value }) { market ->
                         MarketRow(
                             market = market,
                             selected = market.key in state.selected,
+                            expiryFormat = expiryFormat,
                             onClick = { viewModel.toggle(market.key) },
                         )
                     }
@@ -227,6 +255,66 @@ fun TickerSearchScreen(
                 )
             }
         }
+    }
+}
+
+// This is an independently published series. It has no exchange orders, widget or
+// ticker, so the action opens a chart without adding a market to the selection.
+internal fun TickerSearchUiState.showBroadDollar(): Boolean {
+    if (source != null && source != ExchangeId.INDICES) return false
+    if (instrumentKind != null && instrumentKind != InstrumentKind.INDEX) return false
+    if (tradFi != null && tradFi != TradFiGroup.ALL && tradFi != TradFiGroup.INDICES) return false
+    if (query.isBlank()) return tradFi != null || instrumentKind == InstrumentKind.INDEX || source == ExchangeId.INDICES
+    val term = query.filter(Char::isLetterOrDigit).uppercase(java.util.Locale.ROOT)
+    return term.length >= 2 && listOf("BROADUSD", "NOMINALBROADDOLLARINDEX", "FEDERALRESERVE", "DTWEXBGS")
+        .any { term in it }
+}
+
+@Composable
+internal fun BroadDollarResult(onClick: () -> Unit) {
+    val index = Reference.BroadDollar
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(index.source.uppercase(java.util.Locale.ROOT), style = TGType.exchange)
+            Text(index.label, style = TGType.pair)
+            Text(stringResource(R.string.reference_broad), style = TGType.subLabel)
+        }
+        Text(stringResource(R.string.reference_open), style = TGType.toolbarChip, color = TG.Accent)
+    }
+}
+
+internal fun TickerSearchUiState.showBisDollar(): Boolean {
+    if (source != null && source != ExchangeId.INDICES) return false
+    if (instrumentKind != null && instrumentKind != InstrumentKind.INDEX) return false
+    if (tradFi != null && tradFi != TradFiGroup.ALL && tradFi != TradFiGroup.INDICES) return false
+    if (query.isBlank()) return tradFi != null || instrumentKind == InstrumentKind.INDEX || source == ExchangeId.INDICES
+    val term = query.filter(Char::isLetterOrDigit).uppercase(Locale.ROOT)
+    return term.length >= 2 && listOf(
+        "BIS",
+        "BISUSDEER",
+        "EFFECTIVEEXCHANGERATE",
+        "WSEER",
+        "DXY",
+        "BANKFORINTERNATIONALSETTLEMENTS",
+    ).any { term in it }
+}
+
+@Composable
+internal fun BisDollarResult(onClick: () -> Unit) {
+    val index = Reference.BisDollar
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(index.source.uppercase(Locale.ROOT), style = TGType.exchange)
+            Text(index.label, style = TGType.pair)
+            Text(stringResource(R.string.reference_bis_broad), style = TGType.subLabel)
+        }
+        Text(stringResource(R.string.reference_open), style = TGType.toolbarChip, color = TG.Accent)
     }
 }
 
@@ -284,12 +372,13 @@ private fun SearchField(
 private fun MarketRow(
     market: Market,
     selected: Boolean,
+    expiryFormat: DateFormat,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -297,7 +386,7 @@ private fun MarketRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                text = market.exchange.displayName.uppercase(),
+                text = market.exchange.displayName.uppercase(Locale.ROOT),
                 style = TGType.exchange,
                 maxLines = 1,
             )
@@ -327,9 +416,9 @@ private fun MarketRow(
                     market.venue?.takeIf(String::isNotBlank)?.let(::add)
                     market.unit?.takeIf(String::isNotBlank)?.let(::add)
                     market.expiresAt?.let { expiry ->
-                        add(stringResource(R.string.search_expiry, DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(expiry))))
+                        add(stringResource(R.string.search_expiry, expiryFormat.format(Date(expiry))))
                     }
-                    if (!market.active) add("Inactive")
+                    if (!market.active) add(stringResource(R.string.market_status_inactive))
                 }.joinToString(" · ")
                 if (operational.isNotEmpty()) {
                     Text(

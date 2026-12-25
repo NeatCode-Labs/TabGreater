@@ -91,14 +91,14 @@ class WatchlistManagerViewModelTest {
 
     @Test
     fun `copy duplicates the list and its items under a copy name`() = managerTest { viewModel ->
-        val id = repository.seed("Main", listOf("binance:BTC/EUR", "kraken:ETH/EUR"))
+        val id = repository.seed("Main", listOf("binance:BTC/EUR", "gate:ETH/EUR"))
 
         viewModel.copy(id)
 
         val copy = repository.watchlists.last()
         assertEquals("Main copy", copy.name)
         assertEquals(
-            listOf("binance:BTC/EUR", "kraken:ETH/EUR"),
+            listOf("binance:BTC/EUR", "gate:ETH/EUR"),
             repository.itemsOf(copy.id).map { it.key.value },
         )
     }
@@ -117,7 +117,7 @@ class WatchlistManagerViewModelTest {
     @Test
     fun `delete then undo restores name position and items`() = managerTest { viewModel ->
         repository.seed("First")
-        val middle = repository.seed("Middle", listOf("binance:BTC/EUR", "kraken:ETH/EUR"))
+        val middle = repository.seed("Middle", listOf("binance:BTC/EUR", "gate:ETH/EUR"))
         repository.seed("Last")
 
         viewModel.delete(middle)
@@ -131,7 +131,7 @@ class WatchlistManagerViewModelTest {
         assertEquals(listOf("First", "Middle", "Last"), repository.watchlists.map { it.name })
         val restored = repository.watchlists[1]
         assertEquals(
-            listOf("binance:BTC/EUR", "kraken:ETH/EUR"),
+            listOf("binance:BTC/EUR", "gate:ETH/EUR"),
             repository.itemsOf(restored.id).map { it.key.value },
         )
         assertEquals(false, viewModel.uiState.value.pendingUndo)
@@ -214,7 +214,7 @@ class WatchlistManagerViewModelTest {
     fun `rows carry the item count, the settings summary and the selected tab`() = managerTest { viewModel ->
         val id = repository.seed(
             name = "Majors",
-            keys = listOf("binance:BTC/EUR", "kraken:ETH/EUR"),
+            keys = listOf("binance:BTC/EUR", "gate:ETH/EUR"),
             period = SparkPeriod.DAYS_7,
             tileSize = TileSize.COMPACT,
             sort = SortMode.PRICE,

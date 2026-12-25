@@ -1,0 +1,5 @@
+Expanded TradFi markets, indicative prices and official macro archives.
+• Added Gate.io USDT Futures (500+ TradFi stocks, indices, metals, FX), expanded Binance TradFi (USDT/USDC + archives) and Hyperliquid HIP-3.
+• Indicative Index prices by default on TradFi tiles, widgets and charts, with weekend Closed status and widget TradFi filters.
+• Added ECB, Fed, U.S. Treasury, EIA petroleum and BIS archives; retired Kraken, KuCoin, MEXC and BingX.
+• Reliability, battery, chart and a11y fixes.

@@ -29,9 +29,36 @@ WorkManager, Glance, WebKit, Core SplashScreen) — Apache License 2.0, The Andr
 OkHttp — Apache License 2.0, Square, Inc.
 Koin — Apache License 2.0, Kotzilla and contributors
 
-The app fetches market data directly from the public APIs of Binance, Gate.io, Hyperliquid,
-Kraken, KuCoin and MEXC, and uses public archives from Binance, Gate.io and Kraken for
-supported history. Popular pairs and TabGreater's daily market indices are powered by
-CoinGecko's public market-cap ranking. TabGreater calculates these indices on the device.
+Public market-data & statistical sources (fetched directly by the user's device; no datasets are bundled in the APK):
+
+Exchanges:
+  Binance — public spot and USDⓈ-M perpetual APIs (data-api.binance.vision, fapi.binance.com,
+    fstream.binance.com) and public archives (data.binance.vision).
+  Gate.io — public spot and USDT futures APIs (api.gateio.ws, fx-ws.gateio.ws) and public archives
+    (download.gatedata.org).
+  Hyperliquid — public spot, perpetual, outcome and HIP-3 APIs (api.hyperliquid.xyz).
+
+Crypto market-cap ranking & daily indices:
+  Popular pairs and TabGreater's eight daily crypto market indices are powered by CoinGecko's
+  public market-cap ranking (api.coingecko.com, https://www.coingecko.com). TabGreater calculates
+  these indices locally on the device.
+
+Official public macro reference archives:
+  European Central Bank (ECB) — euro foreign exchange reference rates (eurofxref-hist.zip, since 1999).
+    https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html
+    Cross rates are computed locally from same-day ECB observations and are indicative only.
+  Board of Governors of the Federal Reserve System — Statistical Releases H.10 (foreign exchange
+    rates since 1971; standalone Nominal Broad U.S. Dollar Index since 2006) and H.15 (Treasury
+    constant maturity yields since 1962).
+    https://www.federalreserve.gov/datadownload/
+  U.S. Department of the Treasury — daily Treasury par yield curve rates (2Y, 10Y, 30Y since 1990),
+    published under CC0 1.0 (https://home.treasury.gov/interest-rates-data-csv-archive/).
+  U.S. Energy Information Administration (EIA) — weekly petroleum spot price averages (WTI, Brent
+    and New York Harbor heating oil, https://www.eia.gov/petroleum/prices/). The source and EIA
+    publication release date are shown in chart details.
+  Bank for International Settlements (BIS) — BIS effective exchange rate statistics (WS_EER,
+    https://data.bis.org/, standalone reference series). TabGreater is an independent project and
+    is not affiliated with, endorsed by or sponsored by the BIS.
+
 Exchange names are trademarks of their respective owners. TabGreater is an independent
 project and is not affiliated with, endorsed by or sponsored by any exchange or data provider.

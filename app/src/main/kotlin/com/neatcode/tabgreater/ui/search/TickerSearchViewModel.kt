@@ -11,6 +11,7 @@ import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.TradFiGroup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -238,7 +239,16 @@ class TickerSearchViewModel(
                 )
             } else {
                 val keys = TradFi.keys(group, request.filters.source)
-                TradFi.filter(keys, marketRepository.getMarkets(keys), request.query, request.filters.kind)
+                val explicit = marketRepository.getMarkets(keys)
+                val dynamic = scanDynamicTradFi(request.filters.kind, request.filters.source)
+                TradFi.discover(
+                    group = group,
+                    source = request.filters.source,
+                    kind = request.filters.kind,
+                    query = request.query,
+                    explicitAvailable = explicit,
+                    dynamicMarkets = dynamic,
+                )
             }
             if (generation == activeGeneration) {
                 emit(
@@ -262,6 +272,26 @@ class TickerSearchViewModel(
         }
     }
 
+    private suspend fun scanDynamicTradFi(kind: InstrumentKind?, source: ExchangeId?): List<Market> {
+        val found = ArrayList<Market>()
+        var offset = 0
+        repeat(MAX_TRADFI_SCAN_PAGES) {
+            val chunk = marketRepository.searchPage(
+                query = "",
+                limit = TRADFI_SCAN_PAGE_SIZE,
+                offset = offset,
+                instrumentKind = kind,
+                exchange = source,
+            )
+            for (market in chunk) {
+                if (market.tradFiGroup != null) found += market
+            }
+            if (chunk.size < TRADFI_SCAN_PAGE_SIZE) return found
+            offset += chunk.size
+        }
+        return found
+    }
+
     private data class Filters(val kind: InstrumentKind?, val source: ExchangeId?, val tradFi: TradFiGroup?)
     private data class Request(val query: String, val filters: Filters)
     private data class Found(
@@ -279,5 +309,7 @@ class TickerSearchViewModel(
         const val DEBOUNCE_MS = 200L
         const val STOP_TIMEOUT_MS = 5_000L
         const val PAGE_SIZE = 50
+        const val TRADFI_SCAN_PAGE_SIZE = 1_000
+        const val MAX_TRADFI_SCAN_PAGES = 20
     }
 }

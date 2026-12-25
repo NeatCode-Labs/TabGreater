@@ -13,6 +13,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
 import com.neatcode.tabgreater.BuildConfig
+import com.neatcode.tabgreater.core.exchange.reference.Reference
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.ui.about.AboutScreen
 import com.neatcode.tabgreater.ui.chart.ChartScreen
@@ -58,6 +59,12 @@ fun TabGreaterNavHost(
             val route = backStackEntry.toRoute<SearchRoute>()
             TickerSearchScreen(
                 watchlistId = route.watchlistId,
+                onOpenBroadDollar = {
+                    navController.navigate(ChartRoute(Reference.BroadDollar.key.value)) { launchSingleTop = true }
+                },
+                onOpenBisDollar = {
+                    navController.navigate(ChartRoute(Reference.BisDollar.key.value)) { launchSingleTop = true }
+                },
                 onBack = { navController.popBackStack() },
             )
         }

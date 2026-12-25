@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
@@ -31,6 +32,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
+import com.neatcode.tabgreater.core.exchange.reference.Reference
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.feature.chart.ChartAvailability
 import com.neatcode.tabgreater.feature.chart.ChartTarget
@@ -47,64 +49,59 @@ import org.junit.Test
 class ChartActionsUiTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun bingxPauseOffersACachedIntervalAndPreservesTheRequestedIntervalUntilTapped() {
-        var selected = Timeframe.D1
-        val target = ChartTarget(MarketKey("bingx:PERP_DXY/USDT"), selected)
-        val pause = ChartAvailability.Unavailable(
-            target, "Paused", retryable = true, retryAfterMs = 900_000L,
-            failureKind = ExchangeFailureKind.RATE_LIMITED,
+    @Test fun unifiedArchiveCaptionShowsTheBoundaryAndSourceWithoutModeTabs() {
+        val history = com.neatcode.tabgreater.feature.chart.ChartHistory(
+            first = 915_408_000_000L, last = 1_800_000_000_000L, count = 40, more = false,
+            loading = false, failed = false, archiveEnd = 1_772_236_800_000L, venueStart = 1_774_915_200_000L,
         )
         compose.setContent {
             TabGreaterTheme {
-                ChartAvailabilityPanel(
-                    state = pause,
-                    availableInterval = { Timeframe.M15 },
-                    onInterval = { selected = it },
-                    onRetry = { error("Do not retry during the pause") },
-                )
+                ArchiveCaption(Reference.Fx("EUR", "USD"), history, "Binance") { error("unexpected retry") }
             }
         }
-        compose.onNodeWithText("BingX has temporarily limited chart history", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Retry").assertDoesNotExist()
-        compose.runOnIdle { assertEquals(Timeframe.D1, selected) }
-        compose.onNodeWithText("Open cached 15m candles").assertIsDisplayed().performClick()
-        compose.runOnIdle { assertEquals(Timeframe.M15, selected) }
+        compose.onNodeWithText("ECB from 1999 · Binance from", substring = true).assertIsDisplayed().performClick()
+        compose.onNodeWithText("About this history").assertIsDisplayed()
+        compose.onNodeWithText("European Central Bank", substring = true).performScrollTo().assertIsDisplayed()
     }
 
-    @Test fun bingxPauseAllowsTogglingDownloadsInACompactPanel() {
-        var enabled by mutableStateOf<Boolean?>(true)
-        val pause = ChartAvailability.Unavailable(
-            ChartTarget(MarketKey("bingx:PERP_DXY/USDT"), Timeframe.D1),
-            "Paused", retryable = true, retryAfterMs = 900_000L,
-            failureKind = ExchangeFailureKind.MARKET_PAUSED,
+    @Test fun chartAvailabilityPanelShowsRetryAfterCooldown() {
+        val target = ChartTarget(MarketKey("binance:BTC/USDT"), Timeframe.H1)
+        val waiting = ChartAvailability.Unavailable(
+            target, "Limited", retryable = true, retryAfterMs = 60_000L,
+            failureKind = ExchangeFailureKind.RATE_LIMITED,
+            automaticRetryAtElapsed = android.os.SystemClock.elapsedRealtime() + 60_000L,
         )
-        val reopening = System.currentTimeMillis() + 900_000L
+        var state by mutableStateOf(waiting)
+        var retries = 0
         compose.setContent {
             TabGreaterTheme {
-                ChartAvailabilityPanel(
-                    state = pause,
-                    availableInterval = { Timeframe.M15 },
-                    onInterval = {},
-                    onRetry = { error("Do not retry during the pause") },
-                    modifier = Modifier.width(280.dp).height(190.dp),
-                    scheduledOpen = reopening,
-                    bingxHistoryEnabled = enabled,
-                    onBingxHistoryChange = { enabled = it },
+                ChartAvailabilityPanel(state, onRetry = { retries++ })
+            }
+        }
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.runOnIdle {
+            state = waiting.copy(retryAfterMs = 0L, automaticRetryAtElapsed = null)
+        }
+        compose.onNodeWithText("Retry").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test fun unavailableChartToolbarStillSelectsAnInterval() {
+        var period by mutableStateOf(Timeframe.H1)
+        compose.setContent {
+            TabGreaterTheme {
+                ChartToolbar(
+                    timeframe = period, periods = listOf(Timeframe.H1, Timeframe.D1), snapshots = false,
+                    chartReady = false, timeframeEnabled = true, fullscreen = false, height = 48.dp,
+                    chipScroll = rememberLazyListState(), onTimeframe = { period = it }, onShare = null,
+                    onDraw = {}, onRepeatTool = {}, drawingsHidden = false, onCandleType = {},
+                    onIndicators = {}, onFullscreen = {},
                 )
             }
         }
-
-        val switch = compose.onNodeWithText("Download BingX history")
-        switch.performScrollTo().assertIsDisplayed().assertIsOn().performClick()
-        switch.assertIsOff()
-        compose.onNodeWithText("Automatic downloads are off", substring = true).assertExists()
-        switch.performScrollTo().performClick().assertIsOn()
-        compose.onNodeWithText("1,440 candles per interval", substring = true).assertExists()
-        compose.onNodeWithText("Scheduled reopening", substring = true).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("View 15m history").performScrollTo().assertIsDisplayed()
-
-        compose.runOnIdle { enabled = null }
-        switch.assertDoesNotExist()
+        compose.onNodeWithText("1H").assertIsSelected()
+        compose.onNodeWithText("1D").assertIsDisplayed().performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals(Timeframe.D1, period) }
     }
 
     @Test fun arrowsPageThroughEveryIntervalAndOnlyATabChangesTheChart() {

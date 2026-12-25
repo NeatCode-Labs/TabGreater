@@ -50,7 +50,8 @@ internal class BinanceInterestArchive(client: OkHttpClient, private val base: St
                 if (line.isBlank()) continue
                 val fields = line.split(',', limit = 5)
                 if (fields.size != 5 || fields[1] != symbol) return@withContext emptyList()
-                val at = LocalDateTime.parse(fields[0], FORMAT).toInstant(ZoneOffset.UTC).toEpochMilli()
+                val at = runCatching { LocalDateTime.parse(fields[0], FORMAT).toInstant(ZoneOffset.UTC).toEpochMilli() }
+                    .getOrNull() ?: return@withContext emptyList()
                 if (at !in before - span until before || at % Timeframe.M5.millis != 0L) return@withContext emptyList()
                 if (at % step != 0L) continue
                 val value = openInterest(at, fields[2], fields[3]) ?: continue

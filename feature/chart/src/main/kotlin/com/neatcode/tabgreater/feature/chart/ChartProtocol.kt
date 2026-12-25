@@ -1,6 +1,7 @@
 package com.neatcode.tabgreater.feature.chart
 
 import com.neatcode.tabgreater.core.model.Candle
+import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.exchange.CandlePage
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
@@ -59,6 +60,43 @@ data class ChartHistory(
     val loading: Boolean,
     val failed: Boolean,
     val earlierEnd: Long? = null,
+    val archiveStart: Long? = null,
+    val archiveEnd: Long? = null,
+    val venueStart: Long? = null,
+    val archiveStale: Boolean = false,
+    val archiveFailed: Boolean = false,
+    val archiveRelease: Long? = null,
+    val venueFailure: String? = null,
+    val venueRetryAt: Long? = null,
+    val monthlyThrough: Long? = null,
+    val earlierSource: String? = null,
+    val earlierThrough: Long? = null,
+    val archivePartial: Boolean = false,
+)
+
+/** Source selection belongs to the app. A WebView cannot specify a URL or another market. */
+interface ChartArchives {
+    fun supports(target: ChartTarget): Boolean
+    suspend fun earlier(target: ChartTarget, before: Long?): ArchivePage
+}
+
+@Serializable
+data class ArchiveRequest(val before: Long? = null)
+
+@Serializable
+data class ArchivePage(
+    val source: String,
+    val points: List<IndexChartPoint>,
+    val start: Long?,
+    val through: Long?,
+    val stale: Boolean = false,
+    val release: Long? = null,
+    val breaks: List<Long> = emptyList(),
+    val monthlySource: String? = null,
+    val monthlyThrough: Long? = null,
+    val earlierSource: String? = null,
+    val earlierThrough: Long? = null,
+    val partial: Boolean = false,
 )
 
 @Serializable
@@ -68,6 +106,7 @@ data class ChartDataState(
     val failureKind: String? = null,
     val retryable: Boolean = false,
     val retryAfterMs: Long = 0L,
+    val automaticRetryInMs: Long? = null,
 )
 
 /**
@@ -123,6 +162,7 @@ data class ChartSymbol(
     val pricePrecision: Int,
     val volumePrecision: Int,
     val displayLabel: String? = null,
+    val archiveLabel: String? = null,
 )
 
 /** [Market] as the symbol object `chart.js` passes back with every data-loader call. */
@@ -134,6 +174,7 @@ fun Market.toChartSymbol(volumePrecision: Int = DEFAULT_VOLUME_PRECISION): Chart
         pricePrecision = pricePrecision,
         volumePrecision = volumePrecision,
         displayLabel = outcomeSide?.let { "${instrumentKind.label} · $it" } ?: displayName,
+        archiveLabel = null,
     )
 
 /** Base volumes are shown with 2 decimals; no exchange reports a base-volume precision. */
@@ -146,6 +187,7 @@ const val DEFAULT_VOLUME_PRECISION: Int = 2
 object ChartProtocol {
 
     const val ACTION_GET_BARS = "getBars"
+    const val ACTION_GET_ARCHIVE = "getArchive"
     const val ACTION_SUBSCRIBE_BAR = "subscribeBar"
     const val ACTION_UNSUBSCRIBE_BAR = "unsubscribeBar"
     const val ACTION_LOG = "log"

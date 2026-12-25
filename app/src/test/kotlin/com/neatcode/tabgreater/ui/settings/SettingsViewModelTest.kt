@@ -18,7 +18,6 @@ import com.neatcode.tabgreater.ui.testing.FakeWatchlistRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -85,19 +84,6 @@ class SettingsViewModelTest {
         assertEquals(false, settings.shrinkZerosValue)
         assertEquals(false, viewModel.uiState.value.shrinkZeros)
     }
-
-    @Test
-    fun `BingX history downloads are on by default and can be disabled or re-enabled`() =
-        settingsTest { viewModel ->
-            assertTrue(viewModel.uiState.value.bingxHistoryEnabled)
-            viewModel.setBingxHistoryEnabled(false)
-            assertEquals(false, settings.bingxHistoryEnabled.first())
-            assertEquals(false, viewModel.uiState.value.bingxHistoryEnabled)
-
-            viewModel.setBingxHistoryEnabled(true)
-            assertTrue(settings.bingxHistoryEnabled.first())
-            assertTrue(viewModel.uiState.value.bingxHistoryEnabled)
-        }
 
     @Test
     fun `the defaults are five seconds in the app and five minutes on the home screen`() =
@@ -186,8 +172,8 @@ class SettingsViewModelTest {
 
     @Test
     fun `export writes JSON that decodes back to the same backup`() = settingsTest { viewModel ->
-        repository.seed("Main", listOf("binance:BTC/EUR", "kraken:ETH/EUR"))
-        repository.seed("Alts", listOf("kucoin:SOL/USDT"))
+        repository.seed("Main", listOf("binance:BTC/EUR", "gate:ETH/EUR"))
+        repository.seed("Alts", listOf("hyperliquid:SOL/USDT"))
         viewModel.now = { EXPORTED_AT }
 
         viewModel.events.test {
@@ -259,7 +245,7 @@ class SettingsViewModelTest {
 
         assertEquals(listOf("Main", "Alts"), repository.watchlists.map { it.name })
         assertEquals(
-            listOf("binance:BTC/EUR", "kraken:ETH/EUR"),
+            listOf("binance:BTC/EUR", "gate:ETH/EUR"),
             repository.itemsOf(main).map { it.key.value },
         )
     }
@@ -330,10 +316,10 @@ class SettingsViewModelTest {
                 name = "Main",
                 items = listOf(
                     WatchlistBackupItem("binance:BTC/EUR"),
-                    WatchlistBackupItem("kraken:ETH/EUR", "#FFFFBF66"),
+                    WatchlistBackupItem("gate:ETH/EUR", "#FFFFBF66"),
                 ),
             ),
-            WatchlistBackupEntry(name = "Alts", items = listOf(WatchlistBackupItem("kucoin:SOL/USDT"))),
+            WatchlistBackupEntry(name = "Alts", items = listOf(WatchlistBackupItem("hyperliquid:SOL/USDT"))),
         ),
     )
 

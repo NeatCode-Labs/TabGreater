@@ -29,8 +29,8 @@ internal fun computeLiveStatus(
     for ((exchange, state) in states) {
         when (state) {
             StreamState.ACTIVE -> {
-                val last = lastMessageAt[exchange] ?: 0L
-                if (last > 0L && now - last <= freshnessMs) return LiveStatus.LIVE
+                val last = lastMessageAt[exchange]
+                if (last != null && now - last in 0L..freshnessMs) return LiveStatus.LIVE
                 connecting = true
             }
             StreamState.CONNECTING -> connecting = true

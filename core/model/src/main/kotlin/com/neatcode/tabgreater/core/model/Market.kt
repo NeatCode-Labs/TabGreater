@@ -1,13 +1,43 @@
 package com.neatcode.tabgreater.core.model
 
 import kotlinx.serialization.Serializable
+import java.util.Locale
 import kotlin.jvm.JvmInline
 
+/** Trading-hours regime for freshness and sparkline window anchoring. */
+@Serializable
+enum class MarketHours(val id: String) {
+    ALWAYS_24_7("ALWAYS_24_7"),
+    TRADFI_SESSION("TRADFI_SESSION");
+
+    companion object {
+        private val byId = entries.associateBy { it.id }
+        fun fromId(id: String?): MarketHours = id?.let(byId::get) ?: ALWAYS_24_7
+    }
+}
+
+/** Shared TradFi search facet for both `:app` and `:widget`, independent of venue or spot/perp type. */
+@Serializable
+enum class TradFiGroup(val id: String, val label: String) {
+    ALL("all", "All TradFi"),
+    STOCKS("stocks", "Stocks"),
+    ETFS("etfs", "ETFs"),
+    INDICES("indices", "Indices"),
+    FOREX("forex", "Forex"),
+    COMMODITIES("commodities", "Commodities"),
+    BONDS("bonds", "Bonds");
+
+    companion object {
+        private val byId = entries.associateBy { it.id }
+        fun fromId(id: String?): TradFiGroup? = id?.let(byId::get)
+    }
+}
+
 /**
- * Canonical market key: `"exchange:BASE/QUOTE"`, e.g. `"kraken:BTC/EUR"`.
+ * Canonical market key: `"exchange:BASE/QUOTE"`, e.g. `"binance:BTC/EUR"`.
  *
  * This is the only identity used across the app (database, watchlists, widgets, navigation).
- * Native exchange symbols (`XXBTZEUR`, `BTC-USDT`, `BTCEUR`) never leak out of the exchange adapters.
+ * Native exchange symbols (`BTC-USDT`, `BTCEUR`) never leak out of the exchange adapters.
  */
 @Serializable
 @JvmInline
@@ -25,7 +55,7 @@ value class MarketKey(val value: String) {
 
     /** A human label while the full catalogue record is loading. Keep [pair] for protocol identity. */
     val fallbackLabel: String get() = when {
-        (exchange == ExchangeId.BINANCE || exchange == ExchangeId.BINGX) && base.startsWith("PERP_") -> "${base.removePrefix("PERP_")}/$quote.P"
+        (exchange == ExchangeId.BINANCE || exchange == ExchangeId.GATE) && base.startsWith("PERP_") -> "${base.removePrefix("PERP_")}/$quote.P"
         exchange == ExchangeId.INDICES -> base
         else -> pair
     }
@@ -34,7 +64,7 @@ value class MarketKey(val value: String) {
 
     companion object {
         fun of(exchange: ExchangeId, base: String, quote: String): MarketKey =
-            MarketKey("${exchange.id}:${base.uppercase()}/${quote.uppercase()}")
+            MarketKey("${exchange.id}:${base.uppercase(Locale.ROOT)}/${quote.uppercase(Locale.ROOT)}")
 
         fun parseOrNull(value: String): MarketKey? = if (isValid(value)) MarketKey(value) else null
 
@@ -42,8 +72,17 @@ value class MarketKey(val value: String) {
             val colon = v.indexOf(':')
             val slash = v.indexOf('/')
             if (colon <= 0 || slash <= colon + 1 || slash == v.lastIndex) return false
-            return ExchangeId.fromIdOrNull(v.substring(0, colon)) != null
+            if (v.indexOf('/', slash + 1) >= 0) return false
+            if (ExchangeId.fromIdOrNull(v.substring(0, colon)) == null) return false
+            val base = v.substring(colon + 1, slash)
+            val quote = v.substring(slash + 1)
+            return isValidPart(base) && isValidPart(quote)
         }
+
+        private fun isValidPart(part: String): Boolean =
+            part.isNotEmpty() && part.none { ch ->
+                ch == ':' || ch == '/' || ch.isWhitespace() || ch.isISOControl() || ch.isLowerCase()
+            }
     }
 }
 
@@ -82,6 +121,8 @@ data class Market(
     val expiresAt: Long? = null,
     /** Stable family id for renewable contracts; market keys and history remain contract-specific. */
     val rolloverSeriesId: String? = null,
+    val tradingSchedule: MarketHours = MarketHours.ALWAYS_24_7,
+    val tradFiGroup: TradFiGroup? = null,
 ) {
     val exchange: ExchangeId get() = key.exchange
     val base: String get() = key.base

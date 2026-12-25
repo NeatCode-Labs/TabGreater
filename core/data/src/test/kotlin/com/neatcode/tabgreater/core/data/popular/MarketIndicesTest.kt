@@ -55,10 +55,13 @@ class MarketIndicesTest {
         assertEquals(1790858096000L, ranking.sourceTimeMs)
     }
 
-    @Test fun `partial duplicate missing or unpriced constituents never create daily samples`() {
-        for (body in listOf(data(124), data(badId = "bitcoin"), data(badId = "other"), data(badCap = true))) {
+    @Test fun `partial missing core constituents or under-100 valid coins never create daily samples`() {
+        for (body in listOf(data(99), data(badId = "bitcoin"), data(badId = "other"), data(count = 100, badCap = true))) {
             assertNull(PopularPairParser().ranking(body)!!.caps)
         }
+        // Tolerates a few trailing omitted or null-cap rows as long as >=100 valid positive caps exist.
+        assertTrue(PopularPairParser().ranking(data(100))!!.caps != null)
+        assertTrue(PopularPairParser().ranking(data(125, badCap = true))!!.caps != null)
     }
 
     @Test fun `parallel charts watchlist and search reuse a single ranking across restarts`() = runTest {

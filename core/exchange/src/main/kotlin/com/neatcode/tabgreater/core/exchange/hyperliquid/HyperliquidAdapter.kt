@@ -9,15 +9,19 @@ import com.neatcode.tabgreater.core.exchange.httpFailureKind
 import com.neatcode.tabgreater.core.exchange.parseRetryAfter
 import com.neatcode.tabgreater.core.exchange.ratelimit.TokenBucket
 import com.neatcode.tabgreater.core.exchange.ws.ExchangeSocket
+import com.neatcode.tabgreater.core.exchange.ws.SocketState
 import com.neatcode.tabgreater.core.exchange.ws.SubscriptionBook
+import com.neatcode.tabgreater.core.model.AssetClass
 import com.neatcode.tabgreater.core.model.Candle
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.MarketSeriesId
 import com.neatcode.tabgreater.core.model.Ticker
 import com.neatcode.tabgreater.core.model.Timeframe
+import com.neatcode.tabgreater.core.model.TradFiGroup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +31,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -135,7 +140,7 @@ class HyperliquidAdapter(
         }
         contextsByCoin = contexts
         marketByCoin = allMarkets.associateBy(Market::nativeSymbol)
-        latestTicker.keys.retainAll(marketByCoin.keys)
+        latestTicker.keys.retainAll(allMarkets.mapTo(HashSet()) { it.key.value })
         allMarkets
     }
 
@@ -227,91 +232,103 @@ class HyperliquidAdapter(
     }
 
     override fun watchTickers(markets: List<Market>): Flow<Ticker> = channelFlow {
-        if (markets.isEmpty()) return@channelFlow
+        if (markets.isEmpty()) awaitCancellation()
 
         val byCoin = markets.associateBy(Market::nativeSymbol)
-        val subscriptions = byCoin.keys.flatMap { coin -> listOf(tradeSubscription(coin), bboSubscription(coin)) }
+        val subscriptions = byCoin.entries.flatMap { (coin, market) ->
+            buildList {
+                add(tradeSubscription(coin))
+                add(bboSubscription(coin))
+                if (market.tradingSchedule == MarketHours.TRADFI_SESSION) add(assetCtxSubscription(coin))
+            }
+        }
         val keys = subscriptions.map(Subscription::key)
-        val acquired = subscriptionBook.acquire(keys)
-        val target = obtainSocket()
-        val reader = launch {
-            target.messages.collect { frame ->
-                decodeFrame(frame)?.let { parsed ->
-                    when (parsed.channel) {
-                        "trades" -> parsed.data.asElements().forEach { tradeElement ->
-                            val ticker = runCatching {
-                                json.decodeFromJsonElement<TradeDto>(tradeElement)
-                            }.getOrNull()?.let { trade ->
-                                val market = byCoin[trade.coin] ?: marketByCoin[trade.coin]
-                                market?.let { trade.toTicker(it, contextsByCoin[trade.nativeKey()]) }
+        val (target, fresh) = acquireSocket(keys)
+        try {
+            target.messages
+                .onSubscription { subscriptionBook.queueSubscribe(fresh) }
+                .collect { frame ->
+                    decodeFrame(frame)?.let { parsed ->
+                        when (parsed.channel) {
+                            "trades" -> parsed.data.asElements().forEach { tradeElement ->
+                                val ticker = runCatching {
+                                    json.decodeFromJsonElement<TradeDto>(tradeElement)
+                                }.getOrNull()?.let { trade ->
+                                    val market = byCoin[trade.coin]
+                                    market?.let { trade.toTicker(it, contextsByCoin[trade.nativeKey()]) }
+                                }
+                                if (ticker != null) {
+                                    latestTicker[ticker.key.value] = ticker
+                                    send(ticker)
+                                }
                             }
-                            if (ticker != null) {
-                                latestTicker[ticker.key.value] = ticker
-                                send(ticker)
-                            }
-                        }
 
-                        "bbo" -> {
-                            val quote = runCatching {
-                                json.decodeFromJsonElement<BboDto>(parsed.data)
-                            }.getOrNull()
-                            val market = quote?.let { byCoin[it.coin] ?: marketByCoin[it.coin] }
-                            val current = market?.let { latestTicker[it.key.value] }
-                            if (market != null && current != null) {
-                                val book = quote.bbo
-                                val ticker = current.copy(
-                                    bid = book.getOrNull(0)?.price()?.takeIf { it > 0.0 },
-                                    ask = book.getOrNull(1)?.price()?.takeIf { it > 0.0 },
-                                    timestamp = maxOf(current.timestamp, quote.time),
-                                    confirmsPrice = false,
-                                )
-                                latestTicker[market.key.value] = ticker
-                                send(ticker)
+                            "bbo" -> {
+                                val quote = runCatching {
+                                    json.decodeFromJsonElement<BboDto>(parsed.data)
+                                }.getOrNull()
+                                val market = quote?.let { byCoin[it.coin] }
+                                val current = market?.let { latestTicker[it.key.value] }
+                                if (market != null && current != null) {
+                                    val book = quote.bbo
+                                    val ticker = current.copy(
+                                        bid = book.getOrNull(0)?.price()?.takeIf { it > 0.0 },
+                                        ask = book.getOrNull(1)?.price()?.takeIf { it > 0.0 },
+                                        timestamp = maxOf(current.timestamp, quote.time),
+                                        confirmsPrice = false,
+                                    )
+                                    latestTicker[market.key.value] = ticker
+                                    send(ticker)
+                                }
+                            }
+
+                            "activeAssetCtx" -> {
+                                val envelope = runCatching {
+                                    json.decodeFromJsonElement<ActiveAssetCtxDto>(parsed.data)
+                                }.getOrNull()
+                                val market = envelope?.coin?.let { byCoin[it] }
+                                if (market != null && envelope.ctx != null) {
+                                    val ctx = envelope.ctx.toMarketContext()
+                                    contextsByCoin = contextsByCoin + (market.nativeSymbol to ctx)
+                                    val current = latestTicker[market.key.value]
+                                    if (current != null && (ctx.oraclePrice != null || ctx.markPrice != null)) {
+                                        val updated = current.copy(
+                                            indexPrice = ctx.oraclePrice ?: current.indexPrice,
+                                            markPrice = ctx.markPrice ?: current.markPrice,
+                                            confirmsPrice = false,
+                                        )
+                                        latestTicker[market.key.value] = updated
+                                        send(updated)
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
-        try {
-            target.connect()
-            subscriptionBook.queueSubscribe(acquired.fresh)
-            awaitCancellation()
         } finally {
-            // This flow is already cancelled. A suspending join could skip reference release.
-            // channelFlow waits for its child reader after this non-suspending cleanup.
-            reader.cancel()
-            val released = subscriptionBook.release(keys)
-            subscriptionBook.queueUnsubscribe(released.gone)
-            if (released.isEmpty) closeSocketWhenIdle()
+            releaseSocket(keys)
         }
     }
 
     override fun watchKlines(market: Market, timeframe: Timeframe): Flow<Candle> = channelFlow {
         val subscription = candleSubscription(market.nativeSymbol, timeframe)
-        val acquired = subscriptionBook.acquire(listOf(subscription.key))
-        val target = obtainSocket()
-        val reader = launch {
-            target.messages.collect { frame ->
-                val parsed = decodeFrame(frame) ?: return@collect
-                if (parsed.channel != "candle") return@collect
-                parsed.data.asElements().forEach { candleElement ->
-                    val candle = runCatching {
-                        json.decodeFromJsonElement<CandleDto>(candleElement).toCandle(System.currentTimeMillis())
-                    }.getOrNull()
-                    if (candle != null && candleElement.jsonObject.string("s") == market.nativeSymbol) send(candle)
-                }
-            }
-        }
+        val keys = listOf(subscription.key)
+        val (target, fresh) = acquireSocket(keys)
         try {
-            target.connect()
-            subscriptionBook.queueSubscribe(acquired.fresh)
-            awaitCancellation()
+            target.messages
+                .onSubscription { subscriptionBook.queueSubscribe(fresh) }
+                .collect { frame ->
+                    val parsed = decodeFrame(frame) ?: return@collect
+                    if (parsed.channel != "candle") return@collect
+                    parsed.data.asElements().forEach { candleElement ->
+                        val candle = runCatching {
+                            json.decodeFromJsonElement<CandleDto>(candleElement).toCandle(System.currentTimeMillis())
+                        }.getOrNull()
+                        if (candle != null && candleElement.jsonObject.string("s") == market.nativeSymbol) send(candle)
+                    }
+                }
         } finally {
-            reader.cancel()
-            val released = subscriptionBook.release(listOf(subscription.key))
-            subscriptionBook.queueUnsubscribe(released.gone)
-            if (released.isEmpty) closeSocketWhenIdle()
+            releaseSocket(keys)
         }
     }
 
@@ -362,10 +379,18 @@ class HyperliquidAdapter(
             }
             val hint = quoteHints[coin]
             val unit = hyperliquidUnit(coin, hint)
+            val tradFiGroup = classifyHyperliquidTradFi(dex.dex, coin, hint)
+            val isTradFi = tradFiGroup != null
+            val assetClass = when (tradFiGroup) {
+                TradFiGroup.STOCKS, TradFiGroup.ETFS -> AssetClass.STOCK
+                else -> AssetClass.CRYPTO
+            }
             Market(
                 key = MarketKey.of(ExchangeId.HYPERLIQUID, keyBase, "USD"),
                 nativeSymbol = coin,
                 pricePrecision = pricePrecision(perp.szDecimals, PERP_MAX_PRICE_DECIMALS),
+                assetClass = assetClass,
+                underlying = coin.substringAfter(':').takeIf { dex.dex.isNotBlank() },
                 instrumentKind = InstrumentKind.PERPETUAL,
                 displayName = if (unit == "USD billions" || hint in PAIR_OR_INDEX_QUOTE_HINTS) coin else "$coin/USD",
                 description = listOfNotNull(
@@ -375,6 +400,8 @@ class HyperliquidAdapter(
                 ).joinToString(" · "),
                 unit = unit ?: "USD per contract unit",
                 venue = venue,
+                tradingSchedule = if (isTradFi) MarketHours.TRADFI_SESSION else MarketHours.ALWAYS_24_7,
+                tradFiGroup = tradFiGroup,
             )
         }
     }
@@ -557,8 +584,10 @@ class HyperliquidAdapter(
 
     private fun flushSubscriptions(subscribe: List<String>, unsubscribe: List<String>) {
         val target = synchronized(socketLock) { socket } ?: return
+        val active = subscriptionBook.active.toSet()
         unsubscribe.forEach { key ->
-            val subscription = socketSubscriptions[key] ?: return@forEach
+            val subscription = (if (key in active) socketSubscriptions[key] else socketSubscriptions.remove(key))
+                ?: return@forEach
             target.send(subscriptionFrame("unsubscribe", subscription))
         }
         subscribe.forEach { key ->
@@ -567,35 +596,52 @@ class HyperliquidAdapter(
         }
     }
 
-    private fun obtainSocket(): ExchangeSocket = synchronized(socketLock) {
-        socket?.let { return@synchronized it }
-        ExchangeSocket(
-            client = client,
-            url = wsBase,
-            name = id.id,
-            scope = scope,
-            logger = logger,
-        ).also { created ->
-            created.onReconnected = { subscriptionBook.resubscribeAll() }
-            socket = created
-            created.connect()
-            pingJob = scope.launch {
-                while (isActive) {
-                    delay(WS_PING_INTERVAL_MS)
-                    created.send(PING_FRAME)
+    private fun acquireSocket(keys: Collection<String>): Pair<ExchangeSocket, List<String>> =
+        synchronized(socketLock) {
+            val acquired = subscriptionBook.acquire(keys)
+            val current = socket ?: ExchangeSocket(
+                client = client,
+                url = wsBase,
+                name = id.id,
+                scope = scope,
+                logger = logger,
+            ).also { created ->
+                created.onReconnected = {
+                    if (synchronized(socketLock) { socket === created }) subscriptionBook.resubscribeAll()
+                }
+                socket = created
+                created.connect()
+                pingJob = scope.launch {
+                    while (isActive) {
+                        delay(WS_PING_INTERVAL_MS)
+                        if (created.state.value == SocketState.OPEN) {
+                            created.sendOnCurrentSession(PING_FRAME)
+                        }
+                    }
                 }
             }
+            current to acquired.fresh
         }
-    }
 
-    private fun closeSocketWhenIdle() {
-        synchronized(socketLock) {
-            if (subscriptionBook.active.isNotEmpty()) return
-            subscriptionBook.clearPending()
-            pingJob?.cancel()
-            pingJob = null
-            socket?.close()
-            socket = null
+    private fun releaseSocket(keys: Collection<String>) {
+        var closing: ExchangeSocket? = null
+        val released = synchronized(socketLock) {
+            val dropped = subscriptionBook.release(keys)
+            if (dropped.isEmpty) {
+                closing = socket
+                socket = null
+                pingJob?.cancel()
+                pingJob = null
+                subscriptionBook.clearPending()
+                socketSubscriptions.clear()
+            }
+            dropped
+        }
+        val target = closing
+        if (target != null) {
+            target.close()
+        } else if (released.gone.isNotEmpty()) {
+            subscriptionBook.queueUnsubscribe(released.gone)
         }
     }
 
@@ -604,6 +650,10 @@ class HyperliquidAdapter(
     }
 
     private fun bboSubscription(coin: String): Subscription = Subscription("bbo", coin).also {
+        socketSubscriptions[it.key] = it
+    }
+
+    private fun assetCtxSubscription(coin: String): Subscription = Subscription("activeAssetCtx", coin).also {
         socketSubscriptions[it.key] = it
     }
 
@@ -782,7 +832,7 @@ class HyperliquidAdapter(
             ?: runCatching { LocalDateTime.parse(trimmed, OUTCOME_DATE_FORMAT).toInstant(ZoneOffset.UTC).toEpochMilli() }.getOrNull()
     }
 
-    private fun expiryPriority(key: String): Int = when (key.lowercase()) {
+    private fun expiryPriority(key: String): Int = when (key.lowercase(Locale.ROOT)) {
         "expiry" -> 0
         "expiresat", "expiration", "resolutiondeadline", "decisiondeadline", "listingdeadline", "deadline" -> 1
         "settlementtime", "resolutiontime", "endtime", "closetime", "time", "datetime" -> 2
@@ -796,6 +846,8 @@ class HyperliquidAdapter(
         previousPrice = prevDayPx?.toDoubleOrNull()?.takeIf(Double::isFinite),
         volumeBase = dayBaseVlm?.toDoubleOrNull()?.takeIf(Double::isFinite),
         volumeQuote = dayNtlVlm?.toDoubleOrNull()?.takeIf(Double::isFinite),
+        oraclePrice = oraclePx?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 },
+        markPrice = markPx?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 },
     )
 
     private fun TradeDto.nativeKey(): String = coin
@@ -812,6 +864,8 @@ class HyperliquidAdapter(
             volumeQuote24h = context?.volumeQuote,
             changePct24h = previous?.let { (price - it) / it * PERCENT },
             timestamp = time,
+            indexPrice = context?.oraclePrice,
+            markPrice = context?.markPrice,
         )
     }
 
@@ -830,7 +884,7 @@ class HyperliquidAdapter(
     private fun BookLevelDto.price(): Double? = px?.toDoubleOrNull()
 
     private fun String.keyPart(): String =
-        uppercase().replace(NON_KEY_CHARACTER, "_").trim('_').ifBlank { "UNKNOWN" }
+        uppercase(Locale.ROOT).replace(NON_KEY_CHARACTER, "_").trim('_').ifBlank { "UNKNOWN" }
 
     private fun pricePrecision(sizeDecimals: Int, maxDecimals: Int): Int =
         (maxDecimals - sizeDecimals).coerceIn(0, maxDecimals)
@@ -848,7 +902,13 @@ class HyperliquidAdapter(
     }
 
     private data class PerpDexMetadata(val dex: String, val markets: List<PerpMarketDto>, val contexts: Map<String, MarketContext>)
-    private data class MarketContext(val previousPrice: Double?, val volumeBase: Double?, val volumeQuote: Double?)
+    private data class MarketContext(
+        val previousPrice: Double?,
+        val volumeBase: Double?,
+        val volumeQuote: Double?,
+        val oraclePrice: Double? = null,
+        val markPrice: Double? = null,
+    )
     private data class SocketFrame(val channel: String, val data: JsonElement)
     private data class Subscription(val type: String, val coin: String, val interval: String? = null) {
         val key: String = listOf(type, coin, interval.orEmpty()).joinToString("\u001f")
@@ -933,6 +993,14 @@ private data class ContextDto(
     val prevDayPx: String? = null,
     val dayNtlVlm: String? = null,
     val dayBaseVlm: String? = null,
+    val oraclePx: String? = null,
+    val markPx: String? = null,
+)
+
+@Serializable
+private data class ActiveAssetCtxDto(
+    val coin: String? = null,
+    val ctx: ContextDto? = null,
 )
 
 @Serializable

@@ -21,7 +21,7 @@ import androidx.sqlite.execSQL
         TickerSnapshotEntity::class,
         ChartDrawingEntity::class,
     ],
-    version = 6,
+    version = 7,
     autoMigrations = [AutoMigration(from = 5, to = 6, spec = DropMarketCategory::class)],
     exportSchema = true,
 )
@@ -152,5 +152,51 @@ object DatabaseMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+    const val TICKER_INDEX_PRICE_COLUMN: String = "`index_price` REAL"
+    const val MARKETS_TRADING_SCHEDULE_COLUMN: String = "`trading_schedule` TEXT NOT NULL DEFAULT 'ALWAYS_24_7'"
+    const val MARKETS_TRADFI_GROUP_COLUMN: String = "`tradfi_group` TEXT"
+
+    /**
+     * 6 → 7: safely retire Kraken, KuCoin, MEXC and BingX rows (re-indexing watchlist positions so
+     * no ghost rows remain in counts or caps), drop the redundant candle index, and add the
+     * `index_price` and `trading_schedule` columns for indicative TradFi pricing and session hours.
+     */
+    val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "DELETE FROM watchlist_items WHERE market_key LIKE 'kraken:%' " +
+                    "OR market_key LIKE 'kucoin:%' OR market_key LIKE 'mexc:%' OR market_key LIKE 'bingx:%'",
+            )
+            // Re-index positions per watchlist sequentially (works on SQLite 3.19 / API 26+).
+            val updates = ArrayList<Pair<Long, Int>>()
+            db.query("SELECT id, watchlist_id FROM watchlist_items ORDER BY watchlist_id ASC, position ASC, id ASC")
+                .use { cursor ->
+                    var currentList = Long.MIN_VALUE
+                    var nextPos = 0
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        val listId = cursor.getLong(1)
+                        if (listId != currentList) {
+                            currentList = listId
+                            nextPos = 0
+                        }
+                        updates += id to nextPos++
+                    }
+                }
+            for ((id, position) in updates) {
+                db.execSQL("UPDATE watchlist_items SET position = ? WHERE id = ?", arrayOf<Any>(position, id))
+            }
+            db.execSQL("DELETE FROM markets WHERE exchange IN ('kraken', 'kucoin', 'mexc', 'bingx')")
+            db.execSQL(
+                "DELETE FROM chart_drawings WHERE market_key LIKE 'kraken:%' " +
+                    "OR market_key LIKE 'kucoin:%' OR market_key LIKE 'mexc:%' OR market_key LIKE 'bingx:%'",
+            )
+            db.execSQL("DROP INDEX IF EXISTS `index_candles_market_key_timeframe_open_time`")
+            db.execSQL("ALTER TABLE ticker_snapshots ADD COLUMN $TICKER_INDEX_PRICE_COLUMN")
+            db.execSQL("ALTER TABLE markets ADD COLUMN $MARKETS_TRADING_SCHEDULE_COLUMN")
+            db.execSQL("ALTER TABLE markets ADD COLUMN $MARKETS_TRADFI_GROUP_COLUMN")
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_6_7)
 }

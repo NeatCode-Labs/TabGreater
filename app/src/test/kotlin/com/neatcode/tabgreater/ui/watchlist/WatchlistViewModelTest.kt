@@ -50,7 +50,7 @@ class WatchlistViewModelTest {
 
     private val btc = MarketKey("binance:BTC/USDT")
     private val eth = MarketKey("binance:ETH/USDT")
-    private val sol = MarketKey("kraken:SOL/EUR")
+    private val sol = MarketKey("gate:SOL/EUR")
 
     @Before
     fun setUp() = Dispatchers.setMain(dispatcher)
@@ -344,6 +344,33 @@ class WatchlistViewModelTest {
         assertEquals(SortMode.CUSTOM, watchlists.watchlist(listId)?.sort)
         assertEquals(expected, watchlists.items(listId).map { it.id })
         assertEquals(expected, vm.uiState.value.tiles.map { it.itemId })
+    }
+
+    @Test
+    fun `dragging a tile back through its original order does not reset pending order before drop`() = runTest(dispatcher) {
+        val listId = watchlists.ensureDefault()
+        watchlists.addItems(listId, listOf(btc, eth, sol))
+        watchlists.setSort(listId, SortMode.PAIR_EXCHANGE)
+        val vm = viewModel()
+        collectState(vm)
+        advanceUntilIdle()
+
+        val initial = vm.uiState.value.tiles.map { it.itemId }
+        vm.moveTile(fromIndex = 0, toIndex = 1)
+        advanceUntilIdle()
+        assertEquals(SortMode.CUSTOM, vm.uiState.value.sort)
+
+        // Dragging back through the starting order mid-gesture must keep the drag active and
+        // must not flip back to the non-Custom sort before commitOrder().
+        vm.moveTile(fromIndex = 1, toIndex = 0)
+        advanceUntilIdle()
+        assertEquals(initial, vm.uiState.value.tiles.map { it.itemId })
+        assertEquals(SortMode.CUSTOM, vm.uiState.value.sort)
+
+        vm.commitOrder()
+        advanceUntilIdle()
+        assertEquals(SortMode.CUSTOM, watchlists.watchlist(listId)?.sort)
+        assertEquals(initial, vm.uiState.value.tiles.map { it.itemId })
     }
 
     @Test

@@ -51,11 +51,28 @@ class RoomWatchlistRepository(
             .map { keys -> keys.mapNotNullTo(LinkedHashSet()) { MarketKey.parseOrNull(it) } }
             .distinctUntilChanged()
 
-    override suspend fun ensureDefault(): Long {
-        if (watchlistDao.count() == 0) {
-            return watchlistDao.insert(WatchlistEntity(name = DEFAULT_NAME, position = 0))
+    override suspend fun ensureDefault(): Long = transaction { resolveWatchlist(null) }
+
+    // Both the home screen and a first star from a chart link can reach an empty database.
+    // Resolve the list inside the same transaction as the write, including after a restore.
+    private suspend fun resolveWatchlist(selectedId: Long?): Long {
+        val lists = watchlistDao.getAll()
+        return lists.firstOrNull { it.id == selectedId }?.id ?: lists.firstOrNull()?.id
+            ?: watchlistDao.insert(WatchlistEntity(name = DEFAULT_NAME, position = 0))
+    }
+
+    override suspend fun toggleItem(selectedWatchlistId: Long?, key: MarketKey): Boolean = transaction {
+        val id = resolveWatchlist(selectedWatchlistId)
+        val items = itemDao.getByWatchlist(id)
+        val existing = items.firstOrNull { it.marketKey == key.value }
+        when {
+            existing != null -> itemDao.delete(existing.id)
+            items.size >= Limits.MAX_ITEMS_PER_WATCHLIST -> return@transaction false
+            else -> itemDao.insert(
+                WatchlistItemEntity(watchlistId = id, marketKey = key.value, position = itemDao.nextPosition(id)),
+            )
         }
-        return watchlistDao.getAll().first().id
+        true
     }
 
     /** Empty lists are reported as `0` (the DAO's left join keeps them), so `counts[id]` is never null for an existing list. */
@@ -68,15 +85,15 @@ class RoomWatchlistRepository(
      * Appends a new watchlist. When [Limits.MAX_WATCHLISTS] is already reached nothing is created
      * and the id of the last existing watchlist is returned, so callers can still select something.
      */
-    override suspend fun createWatchlist(name: String): Long {
+    override suspend fun createWatchlist(name: String): Long = transaction {
         val existing = watchlistDao.getAll()
-        if (existing.size >= Limits.MAX_WATCHLISTS) return existing.last().id
+        if (existing.size >= Limits.MAX_WATCHLISTS) return@transaction existing.last().id
         val position = (existing.maxOfOrNull { it.position } ?: -1) + 1
-        return watchlistDao.insert(WatchlistEntity(name = name, position = position))
+        watchlistDao.insert(WatchlistEntity(name = name, position = position))
     }
 
-    override suspend fun renameWatchlist(id: Long, name: String) {
-        val current = watchlistDao.getById(id) ?: return
+    override suspend fun renameWatchlist(id: Long, name: String) = transaction {
+        val current = watchlistDao.getById(id) ?: return@transaction
         watchlistDao.update(current.copy(name = name))
     }
 
@@ -91,10 +108,10 @@ class RoomWatchlistRepository(
         watchlistDao.reorder(orderedIds)
     }
 
-    override suspend fun snapshotWatchlist(id: Long): WatchlistSnapshot? {
-        val row = watchlistDao.getById(id) ?: return null
+    override suspend fun snapshotWatchlist(id: Long): WatchlistSnapshot? = transaction {
+        val row = watchlistDao.getById(id) ?: return@transaction null
         val items = itemDao.getByWatchlist(id).mapNotNull { it.toModelOrNull() }
-        return WatchlistSnapshot(row.toModel(), items)
+        WatchlistSnapshot(row.toModel(), items)
     }
 
     override suspend fun restoreWatchlist(snapshot: WatchlistSnapshot): Long? =
@@ -102,22 +119,24 @@ class RoomWatchlistRepository(
 
     override suspend fun addItems(watchlistId: Long, keys: List<MarketKey>) {
         if (keys.isEmpty()) return
-        val existing = itemDao.getByWatchlist(watchlistId)
-        val room = Limits.MAX_ITEMS_PER_WATCHLIST - existing.size
-        if (room <= 0) return
-        val present = existing.mapTo(HashSet()) { it.marketKey }
-        val fresh = LinkedHashSet<String>()
-        for (key in keys) {
-            if (key.value !in present) fresh += key.value
-            if (fresh.size == room) break
+        transaction {
+            val existing = itemDao.getByWatchlist(watchlistId)
+            val room = Limits.MAX_ITEMS_PER_WATCHLIST - existing.size
+            if (room <= 0) return@transaction
+            val present = existing.mapTo(HashSet()) { it.marketKey }
+            val fresh = LinkedHashSet<String>()
+            for (key in keys) {
+                if (key.value !in present) fresh += key.value
+                if (fresh.size == room) break
+            }
+            if (fresh.isEmpty()) return@transaction
+            var position = itemDao.nextPosition(watchlistId)
+            itemDao.insertAll(
+                fresh.map { marketKey ->
+                    WatchlistItemEntity(watchlistId = watchlistId, marketKey = marketKey, position = position++)
+                },
+            )
         }
-        if (fresh.isEmpty()) return
-        var position = itemDao.nextPosition(watchlistId)
-        itemDao.insertAll(
-            fresh.map { marketKey ->
-                WatchlistItemEntity(watchlistId = watchlistId, marketKey = marketKey, position = position++)
-            },
-        )
     }
 
     override suspend fun rolloverItem(itemId: Long, expectedKey: MarketKey, newKey: MarketKey): Boolean =
@@ -179,10 +198,10 @@ class RoomWatchlistRepository(
         watchlistDao.setSort(watchlistId, sort.id)
     }
 
-    override suspend fun exportBackup(exportedAt: Long): WatchlistBackup {
+    override suspend fun exportBackup(exportedAt: Long): WatchlistBackup = transaction {
         val lists = watchlistDao.getAll()
         val itemsByList = itemDao.getAllItems().groupBy { it.watchlistId }
-        return WatchlistBackup(
+        WatchlistBackup(
             exportedAt = exportedAt,
             watchlists = lists.map { row ->
                 WatchlistBackupEntry(

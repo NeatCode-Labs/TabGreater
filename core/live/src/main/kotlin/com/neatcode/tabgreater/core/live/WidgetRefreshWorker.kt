@@ -5,26 +5,27 @@ import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
-import com.neatcode.tabgreater.core.exchange.canRetryAutomatically
-import com.neatcode.tabgreater.core.exchange.exchangeFailureKind
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
+import com.neatcode.tabgreater.core.exchange.exchangeFailureKind
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
 /**
- * The safety floor: one REST round plus a full widget render
- * every 15 minutes, **whether or not** [LiveTickerService] is alive and whether or not live mode
- * is enabled. It is what keeps the widget from going stale after an OEM kills the service.
+ * The safety floor: one REST round plus a full widget render every 15 minutes (or immediately when
+ * an inexact alarm cannot start [LiveTickerService] in the Play flavor).
  *
- * The service never enqueues work while it runs. The separate BingX history worker
- * is scheduled from watchlist membership, independently of widget refreshes.
+ * Self-cancels when zero widgets remain, skips redundant REST/sparkline work while
+ * [LiveTickerService] is actively [TickerMode.LIVE], and avoids retrying the whole fleet on a
+ * single-market transient error.
  */
 class WidgetRefreshWorker(
     context: Context,
@@ -38,27 +39,35 @@ class WidgetRefreshWorker(
         val widgets = resolveWidgetRefresher()
         return try {
             val keys = widgets.observeWidgetKeys().first()
-            var transientFailure = false
-            if (keys.isNotEmpty()) {
-                val result = marketData.refreshResult(keys)
-                if (result.complete) diagnostics.onRestRound(System.currentTimeMillis())
-                else {
-                    val error = result.failures.values.firstOrNull() ?: IllegalStateException("Some markets returned no price")
-                    diagnostics.onError(WHAT_REST_ROUND, error)
-                    transientFailure = result.failures.values.any { it.exchangeFailureKind() == ExchangeFailureKind.TRANSIENT }
-                }
-                // Without this the 24 h candle window of a widget-only pair stays whatever the
-                // configuration screen fetched once, and the sparkline freezes for good.
-                try { sparklines.refresh(keys, SparkPeriod.HOURS_24) }
-                catch (e: CancellationException) { throw e }
-                catch (e: Exception) {
-                    diagnostics.onError("sparkline refresh", e)
-                    transientFailure = transientFailure || e.exchangeFailureKind() == ExchangeFailureKind.TRANSIENT
-                }
+            if (keys.isEmpty()) {
+                cancel(applicationContext)
+                return Result.success()
+            }
+            val diag = diagnostics.state.value
+            if (diag.serviceRunning && diag.mode == TickerMode.LIVE) {
+                Log.d(TAG, "skipping worker round while LiveTickerService is LIVE")
+                return Result.success()
+            }
+            var allFailedTransiently = false
+            val result = marketData.refreshResult(keys)
+            if (result.complete) {
+                diagnostics.onRestRound(System.currentTimeMillis())
+            } else {
+                val error = result.failures.values.firstOrNull() ?: IllegalStateException("Some markets returned no price")
+                diagnostics.onError(WHAT_REST_ROUND, error)
+                val transient = result.failures.values.any { it.exchangeFailureKind() == ExchangeFailureKind.TRANSIENT }
+                allFailedTransiently = result.successful.isEmpty() && transient
+            }
+            try {
+                sparklines.refresh(keys, SparkPeriod.HOURS_24)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                diagnostics.onError("sparkline refresh", e)
             }
             val painted = widgets.refreshAll(true)
             diagnostics.onWidgetRefresh(System.currentTimeMillis(), painted)
-            if (transientFailure) Result.retry() else Result.success()
+            if (allFailedTransiently) Result.retry() else Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -73,6 +82,7 @@ class WidgetRefreshWorker(
 
         /** Unique name; the request is kept across app launches so its schedule is not reset. */
         const val UNIQUE_NAME = "widget-refresh"
+        private const val IMMEDIATE_NAME = "widget-refresh-now"
 
         fun enqueue(context: Context) {
             val request = PeriodicWorkRequestBuilder<WidgetRefreshWorker>(
@@ -87,10 +97,23 @@ class WidgetRefreshWorker(
                 .enqueueUniquePeriodicWork(UNIQUE_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
         }
 
-        /** WorkManager's minimum period. */
-        private const val REPEAT_MINUTES = 15L
+        fun enqueueImmediate(context: Context) {
+            val request = OneTimeWorkRequestBuilder<WidgetRefreshWorker>()
+                .setConstraints(
+                    Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(),
+                )
+                .build()
+            WorkManager.getInstance(context)
+                .enqueueUniqueWork(IMMEDIATE_NAME, ExistingWorkPolicy.REPLACE, request)
+        }
 
-        /** WorkManager's minimum flex. */
+        fun cancel(context: Context) {
+            val wm = WorkManager.getInstance(context)
+            wm.cancelUniqueWork(UNIQUE_NAME)
+            wm.cancelUniqueWork(IMMEDIATE_NAME)
+        }
+
+        private const val REPEAT_MINUTES = 15L
         private const val FLEX_MINUTES = 5L
     }
 }

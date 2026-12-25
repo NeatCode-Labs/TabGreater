@@ -25,10 +25,14 @@
     <string name="search_source_all">All sources</string>
     <string name="search_filter_kind">Instrument type filter, %1$s</string>
     <string name="search_filter_source">Source filter, %1$s</string>
+    <string name="search_tradfi_all">TradFi</string>
+    <string name="search_filter_tradfi">TradFi filter, %1$s</string>
+    <string name="search_markets_all">All markets</string>
     <string name="search_filter_state">Current selection: %1$s</string>
     <string name="search_filter_action">Open filter choices</string>
     <string name="search_expiry">Deadline %1$s</string>
     <string name="market_kind_outcome">Outcome</string>
+    <string name="market_status_inactive">Inactive</string>
 
     <!-- Content descriptions -->
     <string name="cd_back">Back</string>
@@ -106,7 +110,7 @@
     <string name="settings_import">Import watchlists</string>
     <string name="settings_import_sub">Restore lists from a JSON file</string>
     <string name="settings_about_title">TabGreater</string>
-    <string name="settings_about_sub">Version %1$s · GPL-3.0-or-later · 7 exchanges\nAbout, data sources, disclaimer, licences</string>
+    <string name="settings_about_sub">Version %1$s · GPL-3.0-or-later · 3 exchanges\nAbout, data sources, disclaimer, licences</string>
     <string name="settings_website_title">Website</string>
     <string name="settings_website_sub">tabgreater.com</string>
     <string name="settings_source_title">Source code</string>
@@ -114,10 +118,12 @@
 
     <!-- About screen -->
     <string name="about_title">About TabGreater</string>
-    <string name="about_version">TabGreater %1$s is an open-source watchlist with charts and home-screen widgets. Track spot markets from Binance, Gate.io, Hyperliquid, Kraken, KuCoin and MEXC, plus perpetuals from Binance, BingX and Hyperliquid, Hyperliquid event outcomes and eight daily crypto market indices. Use TradFi to find indices, forex, commodities and Treasury yields.</string>
+    <string name="about_version">TabGreater %1$s is an open-source watchlist with charts and home-screen widgets. Track spot and perpetual markets from Binance, Gate.io and Hyperliquid, Hyperliquid HIP-3 markets and event outcomes, eight daily crypto market indices, and TradFi forex, commodities and Treasury yields.</string>
     <string name="about_independent">TabGreater is an independent open-source project by NeatCode Labs, released under the GNU General Public License v3.0 or later: you may use, study, share and improve it, and anyone who distributes a modified version must publish their source under the same licence and keep this notice. It is not affiliated with, endorsed by or sponsored by any exchange. Exchange names are trademarks of their respective owners.</string>
     <string name="about_data_title">Data sources &amp; privacy</string>
-    <string name="about_data_body">Your device requests market data directly from exchanges and their public archives. Each source can see your IP address and the markets you request. Popular pairs and daily indices use the same public CoinGecko ranking of the top 125 assets by USD market cap, requested at most once every 24 hours. TabGreater calculates the indices and stores their history on your device.\n\nUse BingX index perpetuals only for personal use with an eligible BingX account. Your device requests quotes and candles directly from BingX without sending credentials. By default, TabGreater saves up to 1,440 candles per interval for watched BingX pairs in the background. This may use mobile data. Turn off Download BingX history in Settings under Watchlists to stop these downloads. The cache is excluded from Android backup and exports. Live quotes stay in memory. Chart image export is unavailable for this source.\n\nTabGreater has no backend, accounts or analytics. Watchlists, settings and drawings stay on your device and may be included in Android backup. You choose where to save or share chart images and watchlist exports.</string>
+    <string name="about_data_body">Your device requests market data directly from Binance (Spot, USDⓈ-M Futures, TradFi and data.binance.vision), Gate.io (Spot, USDT Futures and download.gatedata.org), Hyperliquid (Spot, Perps and HIP-3) and official public sources. Each source can see your IP address and the markets you request.\n\nPopular pairs and daily crypto indices use the public CoinGecko ranking of the top 125 assets by USD market cap, requested at most once every 24 hours per device and cached locally. TabGreater calculates the indices and stores their history on your device.\n\nLonger TradFi and macro charts can request earlier series directly from the European Central Bank (ECB), Federal Reserve Board (H.10 and H.15), U.S. Department of the Treasury (CC0), U.S. Energy Information Administration (EIA weekly petroleum) and Bank for International Settlements (BIS WS_EER). Each source sees your IP address and the dataset requested. The app caches these files privately, and a divider marks where exchange candles begin.\n\nTabGreater has no backend, accounts or analytics. Watchlists, settings and drawings stay on your device and may be included in Android backup (excluding caches). You choose where to save or share chart images and watchlist exports.</string>
+    <string name="about_coingecko_link">Powered by CoinGecko (coingecko.com)</string>
+    <string name="about_bis_attribution">Source: Bank for International Settlements (BIS). Free of charge at https://data.bis.org. TabGreater is not affiliated with or endorsed by the BIS.</string>
     <string name="about_disclaimer_title">Disclaimer</string>
     <string name="about_disclaimer_body">Prices are indicative and may be delayed, incomplete or wrong. TabGreater executes no trades, holds no API keys and gives no financial advice. Use it at your own risk.</string>
     <string name="about_thirdparty_title">Third-party software</string>
@@ -136,6 +142,7 @@
     <string name="settings_import_not_a_backup">Not a TabGreater backup file</string>
     <string name="settings_import_failed">Import failed: %1$s</string>
     <string name="settings_import_failed_unknown">Import failed</string>
+    <string name="settings_no_file_picker">No file manager available on this device</string>
     <string name="settings_imported">Import done — new lists: %1$d · merged: %2$d · pairs added: %3$d · skipped: %4$d</string>
     <string name="settings_imported_over_limit">%1$s · lists over the limit: %2$d</string>
     <string name="import_dialog_title">Import backup</string>
@@ -204,7 +211,6 @@
     <string name="chart_archive_body">This interval needs a %1$d MB download and %2$d MB of cache space. The app keeps one large history file at a time. You can clear it in Android settings.</string>
     <string name="chart_archive_download">Download</string>
     <string name="chart_archive_progress">Downloading history · %1$d%%</string>
-    <string name="chart_archive_space">Not enough free space for these candles. Try a longer interval.</string>
     <string name="chart_type_candles">Candles</string>
     <string name="chart_type_hollow">Hollow candles</string>
     <string name="chart_type_ohlc">OHLC bars</string>
@@ -219,7 +225,7 @@
     <string name="chart_data_market_unavailable">This market is unavailable from the exchange.</string>
     <string name="chart_retry">Retry</string>
     <string name="chart_star_list_full">Watchlist is full (%1$d)</string>
-    <string name="chart_star_no_list">No watchlist</string>
+    <string name="chart_star_update_failed">Couldn’t update the watchlist. Try again.</string>
     <!-- /F4: chart -->
 
     <!-- F5: settings — the WIDGETS section (widget cadence, OEM background limits) -->

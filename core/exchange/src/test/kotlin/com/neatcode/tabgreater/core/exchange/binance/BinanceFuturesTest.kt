@@ -77,7 +77,7 @@ class BinanceFuturesTest {
         val snapshot = adapter.listMarketSnapshot()
         val markets = snapshot.markets.associateBy { it.key.value }
         assertTrue(snapshot.isComplete)
-        assertEquals(setOf("binance:BTC/USDT", "binance:PERP_BTC/USDT", "binance:PERP_BTCDOM/USDT", "binance:PERP_XAU/USDT"), markets.keys)
+        assertEquals(setOf("binance:BTC/USDT", "binance:PERP_BTC/USDT", "binance:PERP_BTCDOM/USDT", "binance:PERP_XAU/USDT", "binance:PERP_ETH/USDC"), markets.keys)
         assertEquals(InstrumentKind.SPOT, markets.getValue("binance:BTC/USDT").instrumentKind)
         with(markets.getValue("binance:PERP_BTC/USDT")) {
             assertEquals(InstrumentKind.PERPETUAL, instrumentKind)
@@ -114,7 +114,7 @@ class BinanceFuturesTest {
         reply = { request -> if (request.url.encodedPath.startsWith("/fapi/")) ok(futuresCatalogue) else fail(451) }
         val futures = adapter.listMarketSnapshot()
         assertFalse(futures.isComplete)
-        assertEquals(listOf(futuresMarket.key, MarketKey("binance:PERP_BTCDOM/USDT"), MarketKey("binance:PERP_XAU/USDT")), futures.markets.map { it.key })
+        assertEquals(listOf(futuresMarket.key, MarketKey("binance:PERP_BTCDOM/USDT"), MarketKey("binance:PERP_XAU/USDT"), MarketKey("binance:PERP_ETH/USDC")), futures.markets.map { it.key })
     }
 
     @Test

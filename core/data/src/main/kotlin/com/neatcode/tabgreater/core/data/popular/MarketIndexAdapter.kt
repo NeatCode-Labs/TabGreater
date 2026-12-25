@@ -40,12 +40,15 @@ class MarketIndexAdapter(private val repository: PopularPairsRepository) : Excha
         tickers(markets, readings.samples).forEach { emit(it) }
     }
 
-    /** The archived close and a local reading may be on adjacent UTC dates but hours apart. */
-    private fun dayAnchor(samples: List<IndexSample>, latest: IndexSample): IndexSample? =
-        samples.getOrNull(samples.lastIndex - 1)?.takeIf {
-            latest.utcDay - it.utcDay == 1L &&
-                latest.fetchedAtMs - it.fetchedAtMs in MarketIndex.DAY_MS..(MarketIndex.DAY_MS + 3_600_000L)
-        }
+    /**
+     * Accept the adjacent prior UTC day within 18h..36h (covering Doze/clock drift), or fall back
+     * to the nearest prior UTC day sample so 24 h change is not dropped on a slightly early/late fetch.
+     */
+    private fun dayAnchor(samples: List<IndexSample>, latest: IndexSample): IndexSample? {
+        val priorDay = samples.lastOrNull { it.utcDay == latest.utcDay - 1L } ?: return null
+        val delta = latest.fetchedAtMs - priorDay.fetchedAtMs
+        return priorDay.takeIf { delta in MIN_DAY_ANCHOR_MS..MAX_DAY_ANCHOR_MS } ?: priorDay
+    }
 
     private fun tickers(markets: List<Market>, samples: List<IndexSample>): List<Ticker> {
         val latest = samples.lastOrNull() ?: return emptyList()
@@ -101,4 +104,9 @@ class MarketIndexAdapter(private val repository: PopularPairsRepository) : Excha
 
     override suspend fun fetchOHLCV(market: Market, timeframe: Timeframe, endTime: Long?, limit: Int) = emptyList<Candle>()
     override fun watchKlines(market: Market, timeframe: Timeframe) = emptyFlow<Candle>()
+
+    private companion object {
+        const val MIN_DAY_ANCHOR_MS = 18L * 3_600_000L
+        const val MAX_DAY_ANCHOR_MS = 36L * 3_600_000L
+    }
 }

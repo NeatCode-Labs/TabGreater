@@ -1,20 +1,16 @@
 package com.neatcode.tabgreater.core.data
 
-import com.neatcode.tabgreater.core.data.db.BingxCacheDatabase
-import com.neatcode.tabgreater.core.data.db.BingxCandleDao
 import com.neatcode.tabgreater.core.data.db.RoomTransactionRunner
 import com.neatcode.tabgreater.core.data.db.TabGreaterDatabase
 import com.neatcode.tabgreater.core.data.db.TransactionRunner
 import com.neatcode.tabgreater.core.data.maintenance.CacheMaintenance
 import com.neatcode.tabgreater.core.data.popular.CoinGeckoPopularPairsSource
-import com.neatcode.tabgreater.core.data.popular.IndexArchive
 import com.neatcode.tabgreater.core.data.popular.PopularPairsCache
 import com.neatcode.tabgreater.core.data.popular.PopularPairsRepository
 import com.neatcode.tabgreater.core.data.popular.PopularPairsSource
 import com.neatcode.tabgreater.core.data.popular.PopularPairsStore
 import com.neatcode.tabgreater.core.data.repo.ChartDrawingRepository
 import com.neatcode.tabgreater.core.data.repo.MarketRepository
-import com.neatcode.tabgreater.core.data.repo.RoomBingxCandleCache
 import com.neatcode.tabgreater.core.data.repo.RoomChartDrawingRepository
 import com.neatcode.tabgreater.core.data.repo.RoomMarketRepository
 import com.neatcode.tabgreater.core.data.repo.RoomSparklineRepository
@@ -25,7 +21,6 @@ import com.neatcode.tabgreater.core.data.settings.AppSettings
 import com.neatcode.tabgreater.core.data.settings.SettingsStore
 import com.neatcode.tabgreater.core.exchange.ExchangeAdapter
 import com.neatcode.tabgreater.core.exchange.ExchangeRegistry
-import com.neatcode.tabgreater.core.exchange.bingx.BingxCandleCache
 import com.neatcode.tabgreater.core.model.MarketKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,9 +65,6 @@ val dataModule = module {
     single { get<TabGreaterDatabase>().watchlistItemDao() }
     single { get<TabGreaterDatabase>().marketDao() }
     single { get<TabGreaterDatabase>().candleDao() }
-    single { BingxCacheDatabase.build(androidContext()) }
-    single { get<BingxCacheDatabase>().candles() }
-    single<BingxCandleCache> { RoomBingxCandleCache(get()) }
     single { get<TabGreaterDatabase>().tickerSnapshotDao() }
     single { get<TabGreaterDatabase>().chartDrawingDao() }
     single<AppSettings> { SettingsStore(androidContext()) }
@@ -96,23 +88,17 @@ val dataModule = module {
     single { PopularPairsStore(androidContext()) }
     single<PopularPairsCache> { get<PopularPairsStore>() }
     single<PopularPairsSource> { CoinGeckoPopularPairsSource(get(), get<PopularPairsStore>()) }
-    single {
-        val archive = IndexArchive(androidContext().assets)
-        PopularPairsRepository(get(), get(), archive = archive::read)
-    }
+    single { PopularPairsRepository(get(), get()) }
 
     single<WatchlistRepository> { RoomWatchlistRepository(get(), get(), get()) }
     single<MarketRepository> {
         // The APK is rewritten by every install and update, so its timestamp marks the point
         // before which the cached instrument lists were fetched by an older build.
-        val context = androidContext()
-        // Discard the old prototype's downloaded category file on upgrade.
-        context.deleteFile("market-classification-v1.json")
-        val apk = File(context.applicationInfo.sourceDir)
+        val apk = File(androidContext().applicationInfo.sourceDir)
         RoomMarketRepository(get(), get(), catalogueValidSince = { apk.lastModified() })
     }
     single<SparklineRepository> {
-        RoomSparklineRepository(get(), get(), get(), bingxDao = get<BingxCandleDao>())
+        RoomSparklineRepository(get(), get(), get())
     }
     // User data: CacheMaintenance never touches it, watchlist import/export neither.
     single<ChartDrawingRepository> { RoomChartDrawingRepository(get()) }
@@ -120,7 +106,6 @@ val dataModule = module {
         CacheMaintenance(
             get(), get(), get(), get(APP_SCOPE),
             extraKeys = getOrNull<Flow<Set<MarketKey>>>(PINNED_KEYS) ?: flowOf(emptySet()),
-            bingxDao = get<BingxCandleDao>(),
         )
     }
 }

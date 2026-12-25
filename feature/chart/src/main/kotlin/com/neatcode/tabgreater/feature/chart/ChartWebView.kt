@@ -16,6 +16,7 @@ import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.webkit.WebResourceErrorCompat
+import java.io.ByteArrayInputStream
 import java.util.Locale
 
 /** Origin the asset loader serves the chart from; also the web-message listener's allow-list. */
@@ -92,8 +93,15 @@ private fun createChartWebView(
         if (debuggable) WebView.setWebContentsDebuggingEnabled(true)
 
         webViewClient = object : WebViewClientCompat() {
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                loader.shouldInterceptRequest(request.url)
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
+                loader.shouldInterceptRequest(request.url) ?: WebResourceResponse(
+                    "text/plain",
+                    "utf-8",
+                    403,
+                    "Forbidden",
+                    emptyMap(),
+                    ByteArrayInputStream(ByteArray(0)),
+                )
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
 
@@ -182,7 +190,9 @@ object ChartWebViewCache {
         // A reparented renderer can still composite at the old display scale even though
         // CSS reports the new size. This clips the axes and misaligns drawing hit targets.
         // ChartView already keys the incoming host on density, so no extra restart is needed.
-        if (cached != null && cachedDensityDpi != densityDpi) discardCachedPage()
+        // The JavaScript message listener is bound to the bridge that created this page.
+        // Reusing it for a different bridge would deliver replies to the previous owner.
+        if (cached != null && (owner !== bridge || cachedDensityDpi != densityDpi)) discardCachedPage()
         owner = bridge
         hostVisible = visible
         val existing = cached

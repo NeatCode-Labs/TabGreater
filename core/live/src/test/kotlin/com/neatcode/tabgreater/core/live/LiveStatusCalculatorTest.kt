@@ -62,8 +62,8 @@ class LiveStatusCalculatorTest {
         assertEquals(
             LiveStatus.LIVE,
             computeLiveStatus(
-                mapOf(ExchangeId.BINANCE to StreamState.FAILED, ExchangeId.KRAKEN to StreamState.ACTIVE),
-                mapOf(ExchangeId.KRAKEN to now - 500L),
+                mapOf(ExchangeId.BINANCE to StreamState.FAILED, ExchangeId.GATE to StreamState.ACTIVE),
+                mapOf(ExchangeId.GATE to now - 500L),
                 now,
             ),
         )
@@ -74,7 +74,7 @@ class LiveStatusCalculatorTest {
         assertEquals(
             LiveStatus.OFFLINE,
             computeLiveStatus(
-                mapOf(ExchangeId.BINANCE to StreamState.FAILED, ExchangeId.KRAKEN to StreamState.FAILED),
+                mapOf(ExchangeId.BINANCE to StreamState.FAILED, ExchangeId.GATE to StreamState.FAILED),
                 mapOf(ExchangeId.BINANCE to now - 500L),
                 now,
             ),

@@ -62,6 +62,8 @@ fun ChartSheets(
     onToggleIndicator: (String) -> Unit,
     tradeCandles: Boolean = true,
     indexSeries: IndexChartSeries? = null,
+    indexOnly: Boolean = false,
+    dailyCloses: Boolean = false,
     drawingState: DrawingState = DrawingState.IDLE,
     onFavorite: (String) -> Unit = {},
     onPrecision: (Boolean) -> Unit = {},
@@ -90,6 +92,7 @@ fun ChartSheets(
             immersive = immersive,
         )
         ChartSheet.CANDLE_TYPE -> CandleTypeSheet(
+            dailyCloses = dailyCloses,
             selected = state.settings.candleType,
             indexSeries = indexSeries,
             timeframe = state.settings.timeframe,
@@ -109,6 +112,7 @@ fun ChartSheets(
             immersive = immersive,
         )
         ChartSheet.INDICATORS -> IndicatorsSheet(
+            indexOnly = indexOnly, dailyCloses = dailyCloses,
             selected = state.settings.indicators,
             tradeCandles = tradeCandles,
             indexSeries = indexSeries,
@@ -146,6 +150,7 @@ fun ChartSheets(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CandleTypeSheet(
+    dailyCloses: Boolean,
     selected: CandleType,
     indexSeries: IndexChartSeries?,
     timeframe: Timeframe,
@@ -166,8 +171,13 @@ private fun CandleTypeSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            if (indexSeries?.daily == true) {
-                Text(stringResource(R.string.index_daily_type), style = TGType.sheetItemSupport,
+            if (indexSeries?.snapshots == true) {
+                Text(stringResource(when {
+                    indexSeries.monthlyInput -> R.string.reference_monthly_type
+                    indexSeries.weeklyInput -> R.string.reference_weekly_type
+                    indexSeries.referenceKey != null -> R.string.reference_daily_type
+                    else -> R.string.index_daily_type
+                }), style = TGType.sheetItemSupport,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
             } else {
                 CandleType.entries.forEach { type ->
@@ -180,7 +190,10 @@ private fun CandleTypeSheet(
                 }
             }
             if (history != null) {
-                HistorySection(history, timeframe, navigationEnabled, onHistory, onChooseDate, onOpenArchive)
+                val datedHistory = if (indexSeries?.referenceKey != null) {
+                    history.copy(first = indexSeries.firstSampleMs, last = indexSeries.lastSampleMs)
+                } else history.archiveStart?.let { history.copy(first = it) } ?: history
+                HistorySection(datedHistory, timeframe, navigationEnabled, onHistory, onChooseDate, onOpenArchive)
                 if (indexRanges.size > 1) {
                     val current = indexRanges.indexOfFirst { it.points.first().timestamp == history.first }
                     Text(stringResource(R.string.index_chart_gap), style = TGType.sheetItemSupport,
@@ -190,8 +203,8 @@ private fun CandleTypeSheet(
                         val first = range.points.first().timestamp
                         TGSheetOption(
                             label = stringResource(R.string.chart_history_dates,
-                                historyDate.format(Instant.ofEpochMilli(first)),
-                                historyDate.format(Instant.ofEpochMilli(range.points.last().timestamp))),
+                                historyDate.format(Instant.ofEpochMilli(range.firstSampleMs)),
+                                historyDate.format(Instant.ofEpochMilli(range.lastSampleMs))),
                             checked = false,
                             onClick = { onIndexRange(first.takeUnless { n == 0 }) },
                             enabled = navigationEnabled,
@@ -260,6 +273,7 @@ private fun HistorySection(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun IndicatorsSheet(
+    indexOnly: Boolean, dailyCloses: Boolean,
     selected: List<IndicatorSpec>,
     tradeCandles: Boolean,
     indexSeries: IndexChartSeries?,
@@ -274,9 +288,16 @@ private fun IndicatorsSheet(
     ) {
         ChartToolList {
             IndicatorCatalogue.entries.forEach { spec ->
-                val reason = when (indexSeries?.restriction(spec)) {
+                val restriction = if (indexOnly) archiveRestriction(spec, dailyCloses) else indexSeries?.restriction(spec)
+                val reason = when (restriction) {
                     IndexRestriction.VOLUME -> stringResource(R.string.index_no_volume)
-                    IndexRestriction.RANGE -> stringResource(R.string.index_needs_range)
+                    IndexRestriction.RANGE -> stringResource(when {
+                        indexSeries == null -> R.string.index_needs_range
+                        indexSeries.monthlyInput || indexSeries.referenceKey != null && !indexSeries.weeklyInput ->
+                            R.string.reference_needs_week
+                        indexSeries.weeklyInput -> R.string.reference_needs_month
+                        else -> R.string.index_needs_range
+                    })
                     IndexRestriction.HISTORY -> pluralStringResource(R.plurals.index_needs_bars, spec.firstResultAt, spec.firstResultAt)
                     null -> if (!tradeCandles && spec.requiresTrades) stringResource(R.string.chart_volume_last_only) else null
                 }

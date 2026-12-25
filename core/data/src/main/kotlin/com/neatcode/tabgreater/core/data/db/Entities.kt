@@ -78,13 +78,14 @@ data class MarketEntity(
     @ColumnInfo(name = "outcome_side") val outcomeSide: String? = null,
     @ColumnInfo(name = "expires_at") val expiresAt: Long? = null,
     @ColumnInfo(name = "rollover_series_id") val rolloverSeriesId: String? = null,
+    @ColumnInfo(name = "trading_schedule", defaultValue = "'ALWAYS_24_7'") val tradingSchedule: String = "ALWAYS_24_7",
+    @ColumnInfo(name = "tradfi_group") val tradFiGroup: String? = null,
 )
 
 /** Candle cache so tiles and charts are never empty on cold start. */
 @Entity(
     tableName = "candles",
     primaryKeys = ["market_key", "timeframe", "open_time"],
-    indices = [Index(value = ["market_key", "timeframe", "open_time"])],
 )
 data class CandleEntity(
     @ColumnInfo(name = "market_key") val marketKey: String,
@@ -110,6 +111,7 @@ data class TickerSnapshotEntity(
     @ColumnInfo(name = "volume_quote_24h") val volumeQuote24h: Double?,
     @ColumnInfo(name = "change_pct_24h") val changePct24h: Double?,
     val timestamp: Long,
+    @ColumnInfo(name = "index_price") val indexPrice: Double? = null,
 )
 
 /**

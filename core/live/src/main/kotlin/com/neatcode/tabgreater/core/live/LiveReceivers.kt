@@ -48,7 +48,10 @@ class TickAlarmReceiver : BroadcastReceiver() {
         try {
             ContextCompat.startForegroundService(context, LiveTickerService.intent(context, action))
         } catch (e: IllegalStateException) {
-            Log.w(TAG, "foreground start not allowed for $action", e)
+            // In the Play flavor (no USE_EXACT_ALARM), an inexact alarm does not grant the
+            // Android 12+ background FGS exemption. Hand off to an immediate WorkManager job.
+            Log.w(TAG, "foreground start not allowed for $action; falling back to WorkManager", e)
+            WidgetRefreshWorker.enqueueImmediate(context.applicationContext)
         }
     }
 

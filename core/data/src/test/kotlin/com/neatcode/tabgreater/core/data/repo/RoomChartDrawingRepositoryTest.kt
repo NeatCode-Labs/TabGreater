@@ -15,7 +15,7 @@ class RoomChartDrawingRepositoryTest {
 
     private val dao = FakeChartDrawingDao()
     private val repository = RoomChartDrawingRepository(dao)
-    private val btc = MarketKey("kraken:BTC/EUR")
+    private val btc = MarketKey("gate:BTC/EUR")
     private val eth = MarketKey("binance:ETH/USDT")
 
     @Test

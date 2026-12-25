@@ -93,6 +93,22 @@ class PopularPairParserTest {
         )
     }
 
+    @Test
+    fun `index caps succeed with 100 or more valid coins even when CoinGecko omits a few rows`() {
+        val entries = buildList {
+            add("""{"id":"bitcoin","symbol":"btc","name":"Bitcoin","market_cap":1000000}""")
+            add("""{"id":"ethereum","symbol":"eth","name":"Ethereum","market_cap":300000}""")
+            add("""{"id":"tether","symbol":"usdt","name":"Tether","market_cap":100000}""")
+            for (i in 4..105) {
+                add("""{"id":"coin-$i","symbol":"c$i","name":"Coin $i","market_cap":${10_000 - i}}""")
+            }
+            add("""{"id":"broken","symbol":"brk","name":"Broken","market_cap":null}""")
+        }
+        val ranking = parser.ranking(entries.joinToString(",", "[", "]"))
+        assertTrue(ranking?.caps != null)
+        assertEquals(1_000_000.0, ranking!!.caps!!.bitcoin, 0.0)
+    }
+
     private companion object {
         /**
          * Trimmed CoinGecko `/coins/markets` answer: the real top of the ranking, with every kind

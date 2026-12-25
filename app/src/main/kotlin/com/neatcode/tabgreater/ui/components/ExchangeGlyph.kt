@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
@@ -36,6 +37,7 @@ fun ExchangeGlyph(
     modifier: Modifier = Modifier,
     tint: Color = TG.TextTertiary,
 ) {
+    val glyphFontSize = with(LocalDensity.current) { (size * FONT_FRACTION).toSp() }
     Box(
         modifier = modifier
             .size(size)
@@ -45,8 +47,8 @@ fun ExchangeGlyph(
         Text(
             text = exchange.monogram,
             style = TextStyle(
-                fontSize = (size.value * FONT_FRACTION).sp,
-                lineHeight = (size.value * FONT_FRACTION).sp,
+                fontSize = glyphFontSize,
+                lineHeight = glyphFontSize,
                 fontWeight = FontWeight.Medium,
                 letterSpacing = 0.sp,
                 color = tint,

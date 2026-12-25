@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Unit tests, Lint & Play manifest check
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests and lint
+        run: ./gradlew test :app:lintFossDebug :app:lintPlayDebug :widget:lintDebug
+
+      - name: Merge play release manifest
+        run: ./gradlew :app:processPlayReleaseMainManifest
+
+      - name: Verify play manifest permissions
+        run: |
+          set -euo pipefail
+          manifest="app/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml"
+          test -f "$manifest"
+          for forbidden in USE_EXACT_ALARM REQUEST_IGNORE_BATTERY_OPTIMIZATIONS POST_NOTIFICATIONS; do
+            if grep -q "android.permission.$forbidden" "$manifest"; then
+              echo "::error::Forbidden permission android.permission.$forbidden found in merged play manifest!"
+              exit 1
+            fi
+          done
+          echo "Merged play manifest verified clean (no USE_EXACT_ALARM, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, or POST_NOTIFICATIONS)."
+
+  chart-regression:
+    name: Chart host regression tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Playwright Chromium
+        run: |
+          npm install --no-save playwright
+          npx playwright install chromium
+
+      - name: Run chart-regression.cjs
+        run: node tools/chart-regression.cjs

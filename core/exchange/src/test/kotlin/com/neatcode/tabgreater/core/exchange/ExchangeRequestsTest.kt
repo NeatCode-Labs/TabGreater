@@ -63,8 +63,8 @@ class ExchangeRequestsTest {
             val client = OkHttpClient()
             server.enqueue(MockResponse.Builder().code(451).body("region").build())
             server.enqueue(MockResponse.Builder().code(200).body("crypto").build())
-            suspend fun call(path: String) = ExchangeRequests.execute(ExchangeId.KRAKEN, client, Request.Builder().url(server.url(path)).build()) { response, body ->
-                ExchangeHttpException(ExchangeId.KRAKEN, response.code, body)
+            suspend fun call(path: String) = ExchangeRequests.execute(ExchangeId.GATE, client, Request.Builder().url(server.url(path)).build()) { response, body ->
+                ExchangeHttpException(ExchangeId.GATE, response.code, body)
             }
             assertEquals(ExchangeFailureKind.REGION_RESTRICTED, runCatching { call("/markets?class=stocks") }.exceptionOrNull()!!.exchangeFailureKind())
             assertEquals("crypto", call("/markets?class=crypto").body)

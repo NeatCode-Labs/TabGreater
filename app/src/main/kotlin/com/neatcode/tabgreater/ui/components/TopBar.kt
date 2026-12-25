@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -30,7 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.neatcode.tabgreater.core.model.TGDimens
@@ -56,7 +60,7 @@ fun TGTopBar(
             .fillMaxWidth()
             .background(TG.Background)
             .windowInsetsPadding(WindowInsets.statusBars)
-            .height(barHeight)
+            .heightIn(min = barHeight)
             .padding(start = 16.dp, end = endPadding),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
@@ -104,8 +108,8 @@ private const val BRAND_TAIL = "Greater"
 private val BrandGlyphHeight = 24.dp
 
 /**
- * A bare 24 dp icon target. The chrome puts its icons exactly 16 dp from the screen edge,
- * which Material's 48 dp `IconButton` cannot do, so the touch target is the glyph box itself.
+ * A 24 dp glyph visually aligned to the chrome's 16 dp edge margins, with an expanded 48 dp
+ * touch target centered on the glyph so visual alignment stays exact while taps remain easy.
  */
 @Composable
 fun TGIconButton(
@@ -116,18 +120,31 @@ fun TGIconButton(
     tint: Color = TG.TextPrimary,
     size: Dp = TopBarIconSize,
 ) {
+    val touchTarget = maxOf(size, TGDimens.STATUS_TOUCH_DP.dp)
     Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+        modifier = modifier.layout { measurable, _ ->
+            val visualPx = size.roundToPx()
+            val touchPx = touchTarget.roundToPx()
+            val placeable = measurable.measure(Constraints.fixed(touchPx, touchPx))
+            val offset = (visualPx - touchPx) / 2
+            layout(visualPx, visualPx) {
+                placeable.placeRelative(offset, offset)
+            }
+        },
     ) {
-        Icon(
-            imageVector = imageVector,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(size),
-        )
+        Box(
+            modifier = Modifier
+                .size(touchTarget)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = imageVector,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(size),
+            )
+        }
     }
 }

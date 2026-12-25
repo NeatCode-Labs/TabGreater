@@ -231,6 +231,29 @@ class BinanceAdapterSocketTest {
         assertTrue(awaitServerClosing() > 0)
     }
 
+    @Test
+    fun `stream subscription uses Locale ROOT under Turkish locale`() = runBlocking {
+        val prev = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+            server.enqueue(MockResponse.Builder().webSocketUpgrade(serverListener).build())
+            val inj = Market(
+                key = MarketKey.of(ExchangeId.BINANCE, "INJ", "USDT"),
+                nativeSymbol = "INJUSDT",
+                pricePrecision = 3,
+            )
+            val job = scope.launch { adapter.watchTickers(listOf(inj)).collect {} }
+            awaitServerSocket()
+            val subscribe = awaitServerMessage()
+            assertTrue("expected ASCII lowercase stream name, got $subscribe", subscribe.contains("injusdt@miniTicker"))
+            assertTrue("expected ASCII lowercase bookTicker stream, got $subscribe", subscribe.contains("injusdt@bookTicker"))
+            job.cancelAndJoin()
+            assertTrue(awaitServerClosing() > 0)
+        } finally {
+            java.util.Locale.setDefault(prev)
+        }
+    }
+
     private suspend fun awaitServerSocket(): WebSocket = withTimeout(TIMEOUT_MS) { serverSockets.receive() }
 
     private suspend fun awaitServerMessage(): String = withTimeout(TIMEOUT_MS) { serverMessages.receive() }

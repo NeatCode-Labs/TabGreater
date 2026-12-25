@@ -298,10 +298,12 @@ private fun solve(
     val heightBudget = height * (if (band) TEXT_MAX_FRACTION else TEXT_ONLY_FRACTION)
     val scaleH = heightBudget / (lineBoxRef + gapsRef)
 
-    // Width: whichever of the two lines is the wider one decides.
+    // Width: whichever of the two lines is the wider one decides. Tall widgets reserve space at
+    // the end of the header line for the floating manual refresh button.
+    val headerWidth = (width - if (showMeta) REFRESH_RESERVE_DP else 0f).coerceAtLeast(1f)
     val scalePrice = width / priceRefWidthDp(price, change, fs).coerceAtLeast(0.01f)
-    val scaleHeaderWith = width / headerRefWidthDp(true, pair, fs).coerceAtLeast(0.01f)
-    val scaleHeaderWithout = width / headerRefWidthDp(false, pair, fs).coerceAtLeast(0.01f)
+    val scaleHeaderWith = headerWidth / headerRefWidthDp(true, pair, fs).coerceAtLeast(0.01f)
+    val scaleHeaderWithout = headerWidth / headerRefWidthDp(false, pair, fs).coerceAtLeast(0.01f)
 
     var showBadge = hasBadge
     var scale = minOf(scaleH, scalePrice, if (showBadge) scaleHeaderWith else scaleHeaderWithout)

@@ -34,7 +34,6 @@ data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val shrinkZeros: Boolean = true,
     val watchlistRefreshMs: Long = WatchlistRefreshRates.DEFAULT,
-    val bingxHistoryEnabled: Boolean = true,
     val busy: Boolean = false,
     val pendingImport: PendingImport? = null,
     val live: LiveSettingsValues = LiveSettingsValues(),

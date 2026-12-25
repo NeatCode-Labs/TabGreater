@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,6 +64,7 @@ import com.neatcode.tabgreater.ui.components.TGAppBar
 import com.neatcode.tabgreater.ui.icons.TGIcons
 import com.neatcode.tabgreater.ui.theme.TG
 import com.neatcode.tabgreater.ui.theme.TGType
+import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 
 /**
@@ -85,7 +87,9 @@ fun SettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val noFilePicker = stringResource(R.string.settings_no_file_picker)
     var openSheet by rememberSaveable { mutableStateOf(SettingsSheet.NONE) }
     var showSamsungChecklist by rememberSaveable { mutableStateOf(false) }
     var showDonate by rememberSaveable { mutableStateOf(false) }
@@ -123,17 +127,11 @@ fun SettingsScreen(
                     subtitle = stringResource(themeLabel(state.themeMode)),
                     onClick = { openSheet = SettingsSheet.THEME },
                 )
-                SettingRow(
+                SwitchSettingRow(
                     title = stringResource(R.string.settings_shrink_zeros),
                     subtitle = stringResource(R.string.settings_shrink_zeros_sub),
-                    onClick = { viewModel.setShrinkZeros(!state.shrinkZeros) },
-                    trailing = {
-                        Switch(
-                            checked = state.shrinkZeros,
-                            onCheckedChange = viewModel::setShrinkZeros,
-                            colors = ttSwitchColors(),
-                        )
-                    },
+                    checked = state.shrinkZeros,
+                    onCheckedChange = viewModel::setShrinkZeros,
                 )
                 SettingRow(
                     title = stringResource(R.string.settings_watchlist_rate),
@@ -151,21 +149,28 @@ fun SettingsScreen(
                     subtitle = stringResource(R.string.settings_export_sub),
                     leadingIcon = TGIcons.Upload,
                     enabled = !state.busy,
-                    onClick = { exportLauncher.launch(viewModel.suggestedFileName()) },
+                    onClick = {
+                        try {
+                            exportLauncher.launch(viewModel.suggestedFileName())
+                        } catch (e: ActivityNotFoundException) {
+                            Log.w("SettingsScreen", "no file picker for export", e)
+                            scope.launch { snackbarHostState.showSnackbar(noFilePicker) }
+                        }
+                    },
                 )
                 SettingRow(
                     title = stringResource(R.string.settings_import),
                     subtitle = stringResource(R.string.settings_import_sub),
                     leadingIcon = TGIcons.Download,
                     enabled = !state.busy,
-                    onClick = { importLauncher.launch(BackupFiles.OPEN_MIME_TYPES) },
-                )
-
-                BingxHistorySwitch(
-                    enabled = state.bingxHistoryEnabled,
-                    description = stringResource(R.string.bingx_history_download_summary),
-                    onEnabledChange = viewModel::setBingxHistoryEnabled,
-                    modifier = Modifier.padding(horizontal = SIDE_MARGIN, vertical = ROW_VERTICAL_PADDING),
+                    onClick = {
+                        try {
+                            importLauncher.launch(BackupFiles.OPEN_MIME_TYPES)
+                        } catch (e: ActivityNotFoundException) {
+                            Log.w("SettingsScreen", "no file picker for import", e)
+                            scope.launch { snackbarHostState.showSnackbar(noFilePicker) }
+                        }
+                    },
                 )
 
                 SectionHeader(R.string.settings_section_widgets)
@@ -178,18 +183,12 @@ fun SettingsScreen(
                 // The Wi-Fi gate governs the socket, and only Live opens one — in a timed mode the
                 // row would be a switch that changes nothing, so it is not offered at all.
                 if (state.live.widgetRefresh == WidgetRefresh.LIVE) {
-                    SettingRow(
+                    SwitchSettingRow(
                         title = stringResource(R.string.settings_wifi_only),
                         subtitle = stringResource(R.string.settings_wifi_only_sub),
                         subtitleMaxLines = 2,
-                        onClick = { viewModel.setWifiOnly(!state.live.wifiOnly) },
-                        trailing = {
-                            Switch(
-                                checked = state.live.wifiOnly,
-                                onCheckedChange = viewModel::setWifiOnly,
-                                colors = ttSwitchColors(),
-                            )
-                        },
+                        checked = state.live.wifiOnly,
+                        onCheckedChange = viewModel::setWifiOnly,
                     )
                 }
                 SettingRow(
@@ -243,7 +242,7 @@ fun SettingsScreen(
                     subtitle = stringResource(R.string.settings_source_sub),
                     onClick = { context.openUrl(SOURCE_URL) },
                 )
-                // Play forbids donation links outside Play Billing, so the `play` flavour has no row.
+                // Voluntary donations (Ko-fi, Monero) are enabled in both flavours; they never unlock features.
                 if (Donate.ENABLED) {
                     SettingRow(
                         title = stringResource(R.string.settings_donate_title),
@@ -323,37 +322,9 @@ fun SettingsScreen(
  */
 internal val IS_SAMSUNG_DEVICE: Boolean = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
 
-@Composable
-internal fun BingxHistorySwitch(
-    enabled: Boolean,
-    description: String,
-    onEnabledChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth()
-            .toggleable(value = enabled, role = Role.Switch, onValueChange = onEnabledChange)
-            .then(modifier),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.bingx_history_download),
-                style = TGType.settingTitle,
-                modifier = Modifier.weight(1f),
-            )
-            Switch(checked = enabled, onCheckedChange = null, colors = ttSwitchColors())
-        }
-        Text(description, style = TGType.listSubtitle)
-    }
-}
-
 /** Accent track, white thumb: the app's switch, shared by every switch on this screen. */
 @Composable
-private fun ttSwitchColors(): SwitchColors = SwitchDefaults.colors(
+private fun tgSwitchColors(): SwitchColors = SwitchDefaults.colors(
     checkedThumbColor = TG.OnEmphasis,
     checkedTrackColor = TG.Accent,
     checkedBorderColor = TG.Accent,
@@ -412,6 +383,50 @@ internal fun Context.openUrl(url: String) {
         startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
     } catch (e: ActivityNotFoundException) {
         Log.w("Settings", "no browser for $url", e)
+    }
+}
+
+/** A toggleable settings row so TalkBack announces the row and switch as a single control. */
+@Composable
+private fun SwitchSettingRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+    subtitleMaxLines: Int = 1,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = ROW_HEIGHT)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(horizontal = SIDE_MARGIN, vertical = ROW_VERTICAL_PADDING),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = title,
+                style = TGType.settingTitle,
+                color = if (enabled) TG.TextPrimary else TG.TextTertiary,
+                maxLines = 1,
+            )
+            if (subtitle != null) {
+                Text(text = subtitle, style = TGType.listSubtitle, maxLines = subtitleMaxLines)
+            }
+        }
+        Spacer(Modifier.width(16.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+            colors = tgSwitchColors(),
+        )
     }
 }
 

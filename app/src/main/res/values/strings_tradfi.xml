@@ -1,16 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="bingx_history_wait">BingX has temporarily limited chart history. You can retry in %1$d:%2$02d.</string>
-    <string name="bingx_recent_chart">Open cached %1$s candles</string>
-    <string name="bingx_market_paused">BingX has paused trading. No %1$s candles are available on this device. The last price may be out of date.</string>
-    <string name="bingx_expected_open">Scheduled reopening · %1$s</string>
-    <string name="bingx_cached_history">Cached history</string>
-    <string name="bingx_cached_last_bar">Cached history · Last candle %1$s</string>
-    <string name="bingx_open_history">View %1$s history</string>
-    <string name="bingx_paused_history">Trading paused · Historical candles</string>
-    <string name="bingx_paused_last_bar">Trading paused · Last candle %1$s</string>
-    <string name="bingx_history_download">Download BingX history</string>
-    <string name="bingx_history_download_summary">Automatically saves up to 1,440 candles per interval on this device for watched BingX pairs. Downloads run in the background and may use mobile data.</string>
-    <string name="bingx_history_download_paused_on">When trading resumes, TabGreater will download up to 1,440 candles per interval for all watched BingX pairs.</string>
-    <string name="bingx_history_download_paused_off">Automatic downloads are off for all watched BingX pairs.</string>
+    <string name="chart_data_auto_retry">Chart data could not be loaded. Retrying automatically…</string>
+    <string name="price_status_issue_paused">Trading is currently paused on this venue.</string>
 </resources>

@@ -1,7 +1,6 @@
 package com.neatcode.tabgreater.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -10,10 +9,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
@@ -31,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -180,9 +182,9 @@ fun TGSheetOption(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(if (supportingText != null) OptionHeightWithSupport else OptionHeight)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = LabelInset),
+            .heightIn(min = if (supportingText != null) OptionHeightWithSupport else OptionHeight)
+            .selectable(selected = checked, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = LabelInset, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leadingIcon != null) {
@@ -238,8 +240,8 @@ fun TGSheetEmpty(text: String) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(OptionHeight)
-            .padding(horizontal = LabelInset),
+            .heightIn(min = OptionHeight)
+            .padding(horizontal = LabelInset, vertical = 6.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         Text(text = text, style = TGType.body, maxLines = 1)

@@ -12,7 +12,7 @@ class SubscriptionTrackerTest {
 
     private val btc = MarketKey("binance:BTC/EUR")
     private val eth = MarketKey("binance:ETH/EUR")
-    private val krakenBtc = MarketKey("kraken:BTC/EUR")
+    private val krakenBtc = MarketKey("gate:BTC/EUR")
 
     @Test
     fun `the first acquire of a key restarts its exchange`() {
@@ -56,8 +56,8 @@ class SubscriptionTrackerTest {
     fun `keys are grouped per exchange`() {
         tracker.acquire(listOf(btc, eth, krakenBtc))
         assertEquals(setOf(btc, eth), tracker.keysOf(ExchangeId.BINANCE))
-        assertEquals(setOf(krakenBtc), tracker.keysOf(ExchangeId.KRAKEN))
-        assertEquals(setOf(ExchangeId.BINANCE, ExchangeId.KRAKEN), tracker.exchanges())
+        assertEquals(setOf(krakenBtc), tracker.keysOf(ExchangeId.GATE))
+        assertEquals(setOf(ExchangeId.BINANCE, ExchangeId.GATE), tracker.exchanges())
     }
 
     @Test
@@ -74,6 +74,6 @@ class SubscriptionTrackerTest {
 
         assertEquals(setOf(ExchangeId.BINANCE), tracker.release(listOf(btc, eth)))
         assertEquals(setOf(eth), tracker.keysOf(ExchangeId.BINANCE))
-        assertEquals(setOf(krakenBtc), tracker.keysOf(ExchangeId.KRAKEN))
+        assertEquals(setOf(krakenBtc), tracker.keysOf(ExchangeId.GATE))
     }
 }

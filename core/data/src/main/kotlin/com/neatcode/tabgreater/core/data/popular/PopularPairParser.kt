@@ -56,17 +56,24 @@ class PopularPairParser(private val quote: String = POPULAR_QUOTE) {
         return MarketRanking(pairs, caps(ordered), updated)
     }
 
-    /** A partial or duplicated response can still drive search, but cannot shrink the denominator. */
+    /**
+     * A response with at least [MIN_INDEX_COINS] distinct valid positive-cap coins (including
+     * bitcoin, ethereum and tether) can compute the daily crypto market indices cleanly even if
+     * CoinGecko temporarily omits or nulls a few trailing coins out of the requested 125.
+     */
     private fun caps(ordered: List<CoinDto>): IndexCaps? {
-        if (ordered.size != 125 || ordered.any { it.id.isBlank() || (it.marketCap ?: 0.0) <= 0.0 }) return null
-        val amounts = ordered.associate { it.id to (it.marketCap ?: return null) }
-        if (amounts.size != ordered.size) return null
+        val valid = ordered.asSequence()
+            .filter { it.id.isNotBlank() && (it.marketCap ?: 0.0).let { cap -> cap.isFinite() && cap > 0.0 } }
+            .distinctBy { it.id }
+            .toList()
+        if (valid.size < MIN_INDEX_COINS) return null
+        val amounts = valid.associate { it.id to requireNotNull(it.marketCap) }
         return IndexCaps(
             total = amounts.values.sum(),
             bitcoin = amounts["bitcoin"] ?: return null,
             ethereum = amounts["ethereum"] ?: return null,
             tether = amounts["tether"] ?: return null,
-            topTen = ordered.take(10).sumOf { it.marketCap ?: 0.0 },
+            topTen = valid.take(10).sumOf { requireNotNull(it.marketCap) },
         ).takeIf { it.valid }
     }
 
@@ -82,6 +89,7 @@ class PopularPairParser(private val quote: String = POPULAR_QUOTE) {
 
     private companion object {
         const val DEFAULT_LIMIT = 5
+        const val MIN_INDEX_COINS = 100
 
         /** Guards against a junk ticker becoming a search query. */
         val SYMBOL = Regex("^[A-Z0-9]{2,15}$")

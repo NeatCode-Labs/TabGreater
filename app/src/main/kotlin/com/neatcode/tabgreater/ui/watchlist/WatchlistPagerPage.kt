@@ -1,10 +1,12 @@
 package com.neatcode.tabgreater.ui.watchlist
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -14,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -21,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neatcode.tabgreater.R
@@ -64,6 +68,9 @@ internal fun WatchlistPagerPage(
     )
     LaunchedEffect(isSelectedPage, reorder.draggingItemId) {
         onReorderActive(watchlist.id, isSelectedPage && reorder.draggingItemId != null)
+    }
+    DisposableEffect(watchlist.id) {
+        onDispose { onReorderActive(watchlist.id, false) }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -125,20 +132,25 @@ private fun WatchlistTileGrid(
         ) {
             itemsIndexed(page.tiles, key = { _, tile -> tile.itemId }) { index, tile ->
                 val dragging = tile.itemId == reorder.draggingItemId
+                // Keep animateItem() structurally attached so flipping placementSpec on drag start
+                // never detaches/restarts the downstream .reorderable() pointerInput node.
                 val itemModifier = Modifier
                     .fillMaxWidth()
-                    .then(if (dragging || reorder.ownsPlacementAnimation) Modifier else Modifier.animateItem())
+                    .animateItem(
+                        placementSpec = if (dragging || reorder.ownsPlacementAnimation) null
+                        else DefaultTilePlacementSpec,
+                    )
                 val peer = if (page.tileSize == TileSize.SMALL) {
                     page.tiles.getOrNull(if (index % 2 == 0) index + 1 else index - 1)
                 } else {
                     null
                 }
-                val selectedIds = if (activeDataReady) screenState.selectedIds else emptySet()
+                val selected = activeDataReady && tile.itemId in screenState.selectedIds
                 if (peer != null) {
                     SmallTileCell(
                         tile = tile,
-                        peer = peer,
-                        selectedIds = selectedIds,
+                        peerHeightKey = peer.toSmallHeightKey(),
+                        selected = selected,
                         isSelecting = selecting,
                         shrinkZeros = screenState.shrinkZeros,
                         reorder = reorder,
@@ -156,16 +168,19 @@ private fun WatchlistTileGrid(
                     TickerTile(
                         tile = tile,
                         size = page.tileSize,
-                        modifier = itemModifier
-                            .reorderable(reorder, tile.itemId, enabled = canReorder)
-                            .clickable {
+                        modifier = itemModifier.reorderable(
+                            state = reorder,
+                            itemId = tile.itemId,
+                            enabled = canReorder,
+                            onClick = {
                                 when {
                                     reorder.consumeLongPress() -> Unit
                                     selecting -> viewModel.toggleSelection(tile.itemId)
                                     else -> onOpenChart(tile.key)
                                 }
                             },
-                        selected = tile.itemId in selectedIds,
+                        ),
+                        selected = selected,
                         shrinkZeros = screenState.shrinkZeros,
                     )
                 }
@@ -173,3 +188,8 @@ private fun WatchlistTileGrid(
         }
     }
 }
+
+private val DefaultTilePlacementSpec = spring(
+    stiffness = Spring.StiffnessMediumLow,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)

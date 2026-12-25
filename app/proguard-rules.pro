@@ -13,8 +13,3 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
-
-# WebView JS bridge (chart) — keep names used from JavaScript.
--keepclassmembers class com.neatcode.tabgreater.feature.chart.** {
-    @android.webkit.JavascriptInterface <methods>;
-}

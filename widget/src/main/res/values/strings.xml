@@ -8,8 +8,8 @@
     <string name="widget_refresh_glyph">↻</string>
 
     <!-- Preview layout (Android 12+ widget picker) -->
-    <string name="widget_preview_monogram">KR</string>
-    <string name="widget_preview_pair">BTC/EUR</string>
+    <string name="widget_preview_monogram">BN</string>
+    <string name="widget_preview_pair">BTC/USDT</string>
     <string name="widget_preview_price">65,609.70</string>
     <string name="widget_preview_change">+6.52%</string>
 
@@ -18,7 +18,6 @@
     <string name="widget_config_preview">Preview</string>
     <string name="widget_config_preview_missing">Preview · No saved price yet</string>
     <string name="widget_config_preview_history">Preview · Not enough history yet</string>
-    <string name="widget_config_bingx_preview">Preview · Live data appears on the home screen</string>
     <string name="widget_config_daily_note">Up to 30 days, from at least three consecutive daily readings. Change stays at 24 hours.</string>
     <string name="widget_config_preview_pair">Pick a pair</string>
     <string name="widget_config_search_hint">Search pairs, names or events</string>
@@ -29,11 +28,15 @@
     <string name="widget_kind_outcome">Outcome</string>
     <string name="widget_kind_index">Index</string>
     <string name="widget_source_all">All sources</string>
+    <string name="widget_tradfi_all">TradFi</string>
+    <string name="widget_markets_all">All markets</string>
     <string name="widget_filter_kind">Instrument type filter, %1$s</string>
     <string name="widget_filter_source">Source filter, %1$s</string>
+    <string name="widget_filter_tradfi">TradFi filter, %1$s</string>
     <string name="widget_filter_hint">Open filter choices</string>
     <string name="widget_config_background_swatch">Background colour %1$s</string>
     <string name="widget_config_popular_chip">Search %1$s</string>
+    <string name="widget_powered_by_coingecko">Powered by CoinGecko</string>
     <string name="widget_config_loading">Loading markets…</string>
     <string name="widget_config_no_match">No markets match</string>
     <string name="widget_config_search_failed">Couldn’t load markets</string>
@@ -43,7 +46,6 @@
     <string name="widget_config_percent">%1$d%%</string>
     <string name="widget_config_sparkline">Show sparkline</string>
     <string name="widget_config_sparkline_note">24 hours, from the cached candles</string>
-    <string name="widget_config_bingx_sparkline_note">24 hours, from recent candles</string>
     <string name="widget_config_cancel">Cancel</string>
     <string name="widget_config_save">Save</string>
 </resources>

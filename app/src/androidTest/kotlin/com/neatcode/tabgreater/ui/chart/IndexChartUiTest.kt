@@ -107,7 +107,7 @@ class IndexChartUiTest {
         compose.onNodeWithText("Daily market indices").assertDoesNotExist()
         compose.onNodeWithText("TOTAL3").assertDoesNotExist()
         compose.onNodeWithText("Go to start").assertDoesNotExist()
-        val note = compose.onNodeWithText("We use 125 assets", substring = true)
+        val note = compose.onNodeWithText("We use the top 125 assets", substring = true)
         note.assertDoesNotExist()
         compose.onNodeWithText("How these indices work").performScrollTo().performClick()
         note.performScrollTo().assertIsDisplayed()

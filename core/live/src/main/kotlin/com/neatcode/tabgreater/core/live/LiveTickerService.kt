@@ -27,6 +27,7 @@ import com.neatcode.tabgreater.core.model.SparkPeriod
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
@@ -44,6 +45,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.koin.android.ext.android.inject
 
 /** Start (or re-evaluate) the service. */
@@ -149,16 +151,25 @@ class LiveTickerService : Service() {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val connectivity = getSystemService(ConnectivityManager::class.java)
+            val active = connectivity?.activeNetwork
+            if (active != null && active != network) return
             environment.update {
                 it.copy(
                     transport = transportOf(networkCapabilities),
-                    unmetered = unmeteredOf(networkCapabilities),
+                    unmetered = unmeteredOf(networkCapabilities) && connectivity?.isActiveNetworkMetered != true,
                 )
             }
         }
 
         override fun onLost(network: Network) {
-            environment.update { it.copy(transport = Transport.NONE, unmetered = false) }
+            val connectivity = getSystemService(ConnectivityManager::class.java)
+            val active = connectivity?.activeNetwork
+            if (active != null && active != network) {
+                readEnvironment()
+            } else {
+                environment.update { it.copy(transport = Transport.NONE, unmetered = false) }
+            }
         }
     }
 
@@ -179,10 +190,9 @@ class LiveTickerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        // First statement of the whole lifecycle: a startForegroundService() that is not answered
-        // by startForeground() within 5 s kills the process, and on a cold start onCreate and
-        // onStartCommand queue behind the app's own main-thread work (emulator: 33 s).
-        promoteToForeground()
+        // First statement of the whole lifecycle: abort early if foreground promotion is refused
+        // so we never leak receivers, network callbacks, or background loops in a doomed service.
+        if (!promoteToForeground()) return
         registerSystemReceivers()
         registerNetworkCallback()
         readEnvironment()
@@ -195,7 +205,7 @@ class LiveTickerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Repeated for every further startForegroundService(), including the START_STICKY restart
         // where `intent` is null; the call is idempotent once onCreate has promoted us.
-        promoteToForeground()
+        if (!promoteToForeground()) return START_NOT_STICKY
         // Not unconditional: a tick alarm is its own watchdog, and a heartbeat armed here would sit
         // in front of it and spend the one while-idle dispatch Doze grants this uid (LiveAlarms.kt).
         if (rearmsHeartbeat(intent?.action, currentMode)) armHeartbeat(force = true)
@@ -346,24 +356,38 @@ class LiveTickerService : Service() {
         }
     }
 
-    /** One alarm-driven tick while the sockets are closed ([TickerMode.SLEEP], [TickerMode.TICK]). */
+    /**
+     * One alarm-driven tick while the sockets are closed ([TickerMode.SLEEP], [TickerMode.TICK]).
+     *
+     * Pre-arms the next alarm BEFORE network I/O (and re-syncs in `NonCancellable` `finally`) so
+     * Doze suspending the CPU mid-request can never break the alarm chain — without acquiring any
+     * manual WakeLock (per Google Play FGS declaration).
+     */
     private suspend fun sleepTick() {
-        tick()
-        val mode = currentMode
-        val values = runCatchingSuspend("settings") { settings.values.first() }
-        val interval = if (mode != null && values != null) {
-            TickerModeCalculator.tickIntervalMs(mode, values)
-        } else {
-            0L
+        suspend fun syncNextAlarm() {
+            val mode = currentMode
+            val values = runCatchingSuspend("settings") { settings.values.first() }
+            val interval = when {
+                mode != null && values != null -> TickerModeCalculator.tickIntervalMs(mode, values)
+                values != null -> if (values.widgetRefresh == WidgetRefresh.LIVE) LIVE_SCREEN_OFF_TICK_MS else values.widgetRefresh.intervalMs
+                else -> LIVE_SCREEN_OFF_TICK_MS
+            }
+            if (interval > 0L) {
+                alarms.armSleepTick(interval, force = true)
+                cancelHeartbeat()
+            } else {
+                armHeartbeat(force = true)
+            }
         }
-        if (interval > 0L) {
-            // In a tick mode this alarm is also the watchdog, so no heartbeat is armed alongside
-            // it — and any heartbeat left over from an earlier mode goes now, exactly as runSession
-            // does when it enters a tick mode. Both alarms share one Doze quota (LiveAlarms.kt).
-            alarms.armSleepTick(interval, force = true)
-            cancelHeartbeat()
-        } else {
-            armHeartbeat(force = true)
+
+        // Pre-arm before any network I/O so an early Doze sleep never orphans the alarm chain.
+        syncNextAlarm()
+        try {
+            tick()
+        } finally {
+            withContext(NonCancellable) {
+                if (currentKeys.isNotEmpty() || currentMode != null) syncNextAlarm()
+            }
         }
     }
 
@@ -509,7 +533,7 @@ class LiveTickerService : Service() {
 
     // ---------------------------------------------------------------- foreground plumbing
 
-    private fun promoteToForeground() {
+    private fun promoteToForeground(): Boolean {
         ensureChannel()
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
@@ -517,12 +541,14 @@ class LiveTickerService : Service() {
             // `specialUse` does not exist before Android 14; an untyped FGS is the equivalent there.
             0
         }
-        try {
+        return try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
+            true
         } catch (e: Exception) {
             Log.w(TAG, "startForeground refused", e)
             diagnostics.onError("startForeground", e)
             stopSelf()
+            false
         }
     }
 
@@ -612,6 +638,7 @@ class LiveTickerService : Service() {
 internal fun transportOf(capabilities: NetworkCapabilities?): Transport {
     val caps = capabilities ?: return Transport.NONE
     if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return Transport.NONE
+    if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return Transport.NONE
     return when {
         caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Transport.ETHERNET
         caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Transport.WIFI

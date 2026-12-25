@@ -2,16 +2,20 @@ package com.neatcode.tabgreater.feature.chart
 
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 import com.neatcode.tabgreater.core.model.MarketKey
-import com.neatcode.tabgreater.core.model.BinanceFuturesPrice
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.Timeframe
 
 /** Market and interval currently owned by the renderer. */
 data class ChartTarget(
     val market: MarketKey,
     val timeframe: Timeframe,
-    val source: BinanceFuturesPrice? = null,
+    val source: PriceBasis? = null,
     /** Exclusive upper bound when the user has opened a past day instead of the live feed. */
     val before: Long? = null,
+    /** A local archive that the user chose to display. Never permits a download. */
+    val useSavedHistory: Boolean = false,
+    /** Temporary daily view. Only the original interval owns the exchange retry. */
+    val archivePreview: Boolean = false,
 )
 
 /** User-visible state of the chart renderer and its first data request. */
@@ -25,6 +29,7 @@ sealed interface ChartAvailability {
         val retryable: Boolean,
         val retryAfterMs: Long = 0L,
         val failureKind: ExchangeFailureKind? = null,
+        val automaticRetryAtElapsed: Long? = null,
     ) : ChartAvailability
 }
 

@@ -18,13 +18,10 @@ import java.io.File
 import java.lang.reflect.Proxy
 
 /**
- * The exported Room schema is the contract the migrations are written against. There is no
- * instrumented test infrastructure in this project, so the real upgrades are verified on the
- * emulator (install the previous release over its own data, update, relaunch); this test pins
- * what the JVM can check: the exported v2 schema holds `chart_drawings` with exactly the three
- * columns, every v1 table is unchanged, and [DatabaseMigrations.MIGRATION_1_2] creates the new
- * table with Room's own SQL; v3 adds the legacy token fields, v4 adds category and outcome
- * metadata, and v5 adds the recurring outcome family id.
+ * The exported Room schema is the contract the migrations are written against. Full SQLite
+ * upgrade execution from v1 through v7 is verified by `DatabaseMigrationTest` using Room's
+ * `MigrationTestHelper`; this JVM test additionally pins each exported schema JSON and verifies
+ * every explicit migration step matches its target schema contract.
  */
 class DatabaseSchemaTest {
 
@@ -299,9 +296,41 @@ class DatabaseSchemaTest {
     }
 
     @Test
+    fun `version 7 adds trading_schedule, tradfi_group, and index_price and drops the redundant candle index`() {
+        val v6 = schema(6)
+        val v7 = schema(7)
+        assertEquals(7, v7.getValue("version").jsonPrimitive.int)
+
+        val v6Markets = requireNotNull(v6.entity(MARKETS))
+        val v7Markets = requireNotNull(v7.entity(MARKETS))
+        assertEquals(
+            Column("TEXT", notNull = true, defaultValue = "'ALWAYS_24_7'"),
+            v7Markets.columns()["trading_schedule"],
+        )
+        assertEquals(
+            Column("TEXT", notNull = false, defaultValue = null),
+            v7Markets.columns()["tradfi_group"],
+        )
+        assertEquals(v6Markets.columns(), v7Markets.columns() - "trading_schedule" - "tradfi_group")
+
+        val v6Snapshots = requireNotNull(v6.entity("ticker_snapshots"))
+        val v7Snapshots = requireNotNull(v7.entity("ticker_snapshots"))
+        assertEquals(
+            Column("REAL", notNull = false, defaultValue = null),
+            v7Snapshots.columns()["index_price"],
+        )
+        assertEquals(v6Snapshots.columns(), v7Snapshots.columns() - "index_price")
+
+        val v7Candles = requireNotNull(v7.entity("candles"))
+        assertNull(v7Candles["indices"])
+        assertEquals(6, DatabaseMigrations.MIGRATION_6_7.startVersion)
+        assertEquals(7, DatabaseMigrations.MIGRATION_6_7.endVersion)
+    }
+
+    @Test
     fun `every version step has a migration`() {
         val migrations = DatabaseMigrations.ALL.toList() + TabGreaterDatabase_Impl().createAutoMigrations(emptyMap())
-        val steps = migrations.map { it.startVersion to it.endVersion }
+        val steps = migrations.map { it.startVersion to it.endVersion }.sortedBy { it.first }
         val oldMarkets = requireNotNull(schema(5).entity(MARKETS))
         val newMarkets = requireNotNull(schema(6).entity(MARKETS))
         assertEquals(oldMarkets.columns() - "category", newMarkets.columns())

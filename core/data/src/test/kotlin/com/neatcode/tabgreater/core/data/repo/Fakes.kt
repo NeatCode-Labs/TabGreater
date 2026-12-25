@@ -301,7 +301,7 @@ internal class FakeMarketDao(seed: List<MarketEntity> = emptyList()) : MarketDao
         quote: String,
         afterEpochMs: Long,
     ): List<MarketEntity> = rows.values.filter {
-        it.exchange == exchange && it.rolloverSeriesId == seriesId && it.outcomeSide?.lowercase() == side &&
+        it.exchange == exchange && it.rolloverSeriesId == seriesId && it.outcomeSide?.lowercase(java.util.Locale.ROOT) == side &&
             it.quote == quote && it.active &&
             it.expiresAt?.let { expiry -> expiry > afterEpochMs } == true
     }.sortedBy { it.expiresAt }
@@ -335,7 +335,7 @@ internal class FakeMarketDao(seed: List<MarketEntity> = emptyList()) : MarketDao
                     row.quote.startsWith(quotePrefix)) ||
                 (!hasSlash && compactPrefix.isNotEmpty() && (row.base.startsWith(compactPrefix) || row.quote.startsWith(compactPrefix) ||
                     row.underlying?.startsWith(compactPrefix) == true || (row.base + row.quote).startsWith(compactQuery))) ||
-                (pairSearch && row.displayName?.uppercase()?.startsWith(pairDisplayPrefix) == true) ||
+                (pairSearch && row.displayName?.uppercase(java.util.Locale.ROOT)?.startsWith(pairDisplayPrefix) == true) ||
                 (!pairSearch && listOfNotNull(
                     row.displayName, row.description, row.nativeSymbol, row.venue, row.unit,
                     row.underlying, row.outcomeSide, row.eventId, row.outcomeId,
@@ -362,10 +362,6 @@ internal class FakeMarketDao(seed: List<MarketEntity> = emptyList()) : MarketDao
 
     override suspend fun upsertAll(markets: List<MarketEntity>) {
         markets.forEach { rows[it.marketKey] = it }
-    }
-
-    override suspend fun deleteMissing(exchange: String, keepKeys: List<String>) {
-        rows.values.removeAll { it.exchange == exchange && it.marketKey !in keepKeys }
     }
 
     override suspend fun deleteStale(exchange: String, refreshedAt: Long) {

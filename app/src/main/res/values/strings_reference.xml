@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reference_open">View chart</string>
+    <string name="reference_earlier">Earlier prices · %1$s</string>
+    <string name="reference_join">%1$s from %4$s · %2$s from %3$s</string>
+    <string name="reference_paused">Trading paused · %1$s through %2$s</string>
+    <string name="reference_rate_limit">Market data limited · %1$s through %2$s</string>
+    <string name="reference_only">%1$s archive only · Through %2$s</string>
+    <string name="reference_failed">%1$s history unavailable</string>
+    <string name="reference_partial">Partial archive · %1$s through %2$s</string>
+    <string name="reference_limited">Partial market history · %1$s through %2$s</string>
+    <string name="reference_boundary">The exchange supplies the newest prices. Dashed dividers mark source changes or gaps. Earlier values can differ from contract prices. Indicators restart at each divider. Archive dates use UTC and have no trading volume. Use Go to start in Chart type and history to see the earliest prices.</string>
+    <string name="reference_about">About this history</string>
+    <string name="reference_loading">Loading history from %1$s…</string>
+    <string name="reference_unavailable">Could not load history from %1$s. Check your connection or try again later.</string>
+    <string name="reference_broad">Nominal Broad Dollar Index</string>
+    <string name="reference_bis_broad">Nominal Broad USD Effective Exchange Rate (WS_EER)</string>
+    <string name="reference_release">EIA release · %1$s</string>
+    <string name="reference_dates">%1$s – %2$s</string>
+    <string name="reference_stale">Offline copy · Refresh failed</string>
+    <string name="reference_gap">Data gap · See Chart type for other dates</string>
+    <string name="reference_needs_month">Use 1M</string>
+    <string name="reference_needs_week">Use 1W</string>
+    <string name="reference_daily_type">1D shows a line of daily readings. Use 1W for candles built from those readings.</string>
+    <string name="reference_monthly_type">1M shows a line of monthly observations. Switch to 1W for candles built from daily closes.</string>
+    <string name="reference_fed_info">The Federal Reserve Board publishes the Nominal Broad Dollar Index in its H.10 release. It measures the dollar against a trade-weighted basket of currencies. The index uses January 2006 as its base of 100. Its basket, weights and values differ from DXY.</string>
+    <string name="reference_bis_info">The Bank for International Settlements (BIS) publishes the daily Nominal Broad US Dollar Effective Exchange Rate (WS_EER), free of charge at data.bis.org. Its trade-weighted basket and values differ from ICE DXY. TabGreater is not affiliated with or endorsed by the BIS.</string>
+    <string name="reference_fx_info">Source · European Central Bank (ECB). Euro reference rates are for information only. For other base currencies, TabGreater divides the two ECB rates for the same date. These calculations are independent of the exchange price.</string>
+    <string name="reference_yield_info">Source · U.S. Department of the Treasury. Daily par yields are expressed in percent. The curve is a reference for the selected maturity. The exchange contract has its own prices and hours.</string>
+    <string name="reference_energy_info">Source · U.S. Energy Information Administration (EIA). The 1D line shows published daily spot prices. Longer intervals use weekly spot averages. These prices can differ from exchange contracts.</string>
+    <string name="reference_weekly_type">1W shows weekly averages. Each 1M candle uses the weekly averages ending in that month. Daily observations may have gaps. WTI includes the negative spot price on 20 April 2020.</string>
+    <string name="reference_limits">TabGreater builds candles from at least two published values per period. The last candle may be incomplete. No trading volume is available. The chart keeps its own drawings. Open Chart type to jump to the earliest reading.</string>
+    <string name="fed_rates_info">Earlier rates come from the Federal Reserve Board H.10 release through 1998, or 2007 for USD/BRL. AUD/JPY uses AUD/USD and USD/JPY on matching dates. Publication times differ from the ECB.</string>
+    <string name="fed_yields_info">Before 1990 the chart uses daily constant maturity yields from the Federal Reserve Board H.15 release for the same maturity. Missing dates remain gaps.</string>
+</resources>

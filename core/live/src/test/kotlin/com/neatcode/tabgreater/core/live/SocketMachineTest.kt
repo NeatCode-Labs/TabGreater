@@ -21,7 +21,7 @@ import org.junit.Test
  */
 class SocketMachineTest {
 
-    private val keys = setOf(MarketKey("kraken:BTC/EUR"), MarketKey("binance:ETH/USDT"))
+    private val keys = setOf(MarketKey("gate:BTC/EUR"), MarketKey("binance:ETH/USDT"))
     private val settings = LiveSettingsValues(widgetRefresh = WidgetRefresh.LIVE)
 
     private fun conditions(

@@ -39,11 +39,15 @@ data class WidgetConfig(
     val blendedArgb: Int get() = blend(backgroundArgb, alpha)
 
     companion object {
+        /** Additional dark widget canvas presets before [TGColors.ACCENT_PALETTE]. */
+        const val BACKGROUND_BLACK: Long = 0xFF000000L
+        const val BACKGROUND_NAVY: Long = 0xFF0F1A24L
+
         /** Background swatches offered by the configuration screen, before the accent palette. */
         val BACKGROUNDS: List<Long> = listOf(
             TGColors.SURFACE, // #202121 — the tile colour
-            0xFF000000L, // black
-            0xFF0F1A24L, // navy
+            BACKGROUND_BLACK,
+            BACKGROUND_NAVY,
         ) + TGColors.ACCENT_PALETTE
 
         /**
@@ -92,6 +96,23 @@ class WidgetConfigStore(private val context: Context) {
 
     suspend fun remove(appWidgetId: Int) {
         store.edit { it.remove(keyOf(appWidgetId)) }
+    }
+
+    /** Purges stored widget keys that fail to decode (e.g. from retired exchanges). */
+    suspend fun purgeInvalid(): Int {
+        var removed = 0
+        store.edit { prefs ->
+            val invalid = prefs.asMap().entries.mapNotNull { (prefKey, value) ->
+                if (appWidgetIdOf(prefKey.name) == null) return@mapNotNull null
+                val raw = value as? String
+                if (raw == null || decode(raw) == null) prefKey else null
+            }
+            for (prefKey in invalid) {
+                prefs.remove(prefKey)
+                removed++
+            }
+        }
+        return removed
     }
 
     private fun decode(raw: String): WidgetConfig? = try {

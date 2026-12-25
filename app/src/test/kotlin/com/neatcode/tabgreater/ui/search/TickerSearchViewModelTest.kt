@@ -9,6 +9,7 @@ import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.TradFiGroup
 import com.neatcode.tabgreater.ui.testing.FakeMarketRepository
 import com.neatcode.tabgreater.ui.testing.FakeWatchlistRepository
 import kotlinx.coroutines.CompletableDeferred
@@ -288,35 +289,34 @@ class TickerSearchViewModelTest {
 
     @Test
     fun `TradFi intersects type and source and excludes token lookalikes and inactive contracts`() {
-        val dxy = MarketKey("bingx:PERP_DXY/USDT")
-        val forex = MarketKey("kraken:EUR/USD")
+        val fxPerp = MarketKey("binance:PERP_USDBRL/USDT")
+        val wti = MarketKey("hyperliquid:HIP3_XYZ_CL/USD")
         searchTest({
-            markets.put(Market(dxy, "NCSIDXY2USD-USDT", 2, instrumentKind = InstrumentKind.PERPETUAL,
-                underlying = "DXY", displayName = "DXY/USDT.P"))
-            markets.put(Market(MarketKey("bingx:PERP_DJI/USDT"), "DJI", 1, active = false))
-            markets.put(MarketKey("binance:DXY/USDT"))
-            markets.put(forex)
+            markets.put(Market(fxPerp, "USDBRLUSDT", 4, instrumentKind = InstrumentKind.PERPETUAL,
+                underlying = "USDBRL", displayName = "USDBRL/USDT.P"))
+            markets.put(Market(MarketKey("hyperliquid:HIP3_XYZ_BRENTOIL/USD"), "xyz:BRENTOIL", 2, active = false))
+            markets.put(Market(wti, "xyz:CL", 2, instrumentKind = InstrumentKind.PERPETUAL,
+                underlying = "CL", displayName = "xyz:CL"))
+            markets.put(MarketKey("binance:CL/USDT"))
         }) { vm ->
-            vm.onTradFiChange(TradFiGroup.INDICES)
+            vm.onTradFiChange(TradFiGroup.COMMODITIES)
             runCurrent()
-            assertEquals(listOf(dxy), vm.uiState.value.results.map { it.key })
-            type(vm, "USDX")
-            assertEquals(listOf(dxy), vm.uiState.value.results.map { it.key })
-            type(vm, "DXYUSDT.P")
-            assertEquals(listOf(dxy), vm.uiState.value.results.map { it.key })
+            assertEquals(listOf(wti), vm.uiState.value.results.map { it.key })
+            type(vm, "WTI")
+            assertEquals(listOf(wti), vm.uiState.value.results.map { it.key })
             vm.onInstrumentKindChange(InstrumentKind.SPOT)
             runCurrent()
             assertTrue(vm.uiState.value.results.isEmpty())
             type(vm, "")
             vm.onTradFiChange(TradFiGroup.ALL)
             runCurrent()
-            assertEquals(listOf(forex), vm.uiState.value.results.map { it.key })
-            vm.onSourceChange(ExchangeId.BINGX)
-            runCurrent()
             assertTrue(vm.uiState.value.results.isEmpty())
-            vm.onInstrumentKindChange(null)
+            vm.onInstrumentKindChange(InstrumentKind.PERPETUAL)
             runCurrent()
-            assertEquals(listOf(dxy), vm.uiState.value.results.map { it.key })
+            assertEquals(setOf(fxPerp, wti), vm.uiState.value.results.map { it.key }.toSet())
+            vm.onSourceChange(ExchangeId.HYPERLIQUID)
+            runCurrent()
+            assertEquals(listOf(wti), vm.uiState.value.results.map { it.key })
             assertFalse(vm.uiState.value.hasMore)
         }
     }

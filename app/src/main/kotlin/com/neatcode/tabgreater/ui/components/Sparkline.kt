@@ -1,8 +1,9 @@
 package com.neatcode.tabgreater.ui.components
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -16,7 +17,7 @@ import com.neatcode.tabgreater.core.model.TGDimens
 /**
  * The tile sparkline: a straight, unsmoothed polyline with round caps, min-max
  * scaled to the box, plus an area fill whose gradient is anchored to the **box** (colour at
- * 0.28 alpha on the top edge fading to 0 on the bottom edge), not to the line.
+ * [fillAlpha] on the top edge fading to 0 on the bottom edge), not to the line.
  *
  * Draws nothing for fewer than two points, so a tile whose history has not loaded yet simply
  * shows an empty box instead of a flat line.
@@ -36,48 +37,50 @@ fun Sparkline(
     fillAlpha: Float = TGDimens.SPARK_FILL_ALPHA,
     strokeWidth: Dp = TGDimens.SPARK_STROKE_DP.dp,
 ) {
-    Canvas(modifier) {
-        if (values == null || values.size < 2) return@Canvas
+    Spacer(
+        modifier.drawWithCache {
+            if (values == null || values.size < 2 || size.width <= 0f || size.height <= 0f) {
+                return@drawWithCache onDrawBehind {}
+            }
 
-        var low = values[0]
-        var high = values[0]
-        for (value in values) {
-            if (value < low) low = value
-            if (value > high) high = value
-        }
-        val flat = high - low <= 0f
-        val span = if (flat) 1f else high - low
+            var low = values[0]
+            var high = values[0]
+            for (value in values) {
+                if (value < low) low = value
+                if (value > high) high = value
+            }
+            val flat = high - low <= 0f
+            val span = if (flat) 1f else high - low
 
-        val stroke = strokeWidth.toPx()
-        val usableHeight = (size.height - stroke).coerceAtLeast(0f)
-        val stepX = size.width / (values.size - 1)
+            val stroke = strokeWidth.toPx()
+            val usableHeight = (size.height - stroke).coerceAtLeast(0f)
+            val stepX = size.width / (values.size - 1)
 
-        val line = Path()
-        values.forEachIndexed { index, value ->
-            val x = index * stepX
-            // A flat window (all closes equal) is drawn through the middle, not along the bottom edge.
-            val unit = if (flat) 0.5f else (value - low) / span
-            val y = stroke / 2f + (1f - unit) * usableHeight
-            if (index == 0) line.moveTo(x, y) else line.lineTo(x, y)
-        }
+            val line = Path()
+            values.forEachIndexed { index, value ->
+                val x = index * stepX
+                // A flat window (all closes equal) is drawn through the middle, not along the bottom edge.
+                val unit = if (flat) 0.5f else (value - low) / span
+                val y = stroke / 2f + (1f - unit) * usableHeight
+                if (index == 0) line.moveTo(x, y) else line.lineTo(x, y)
+            }
 
-        val area = Path().apply {
-            addPath(line)
-            lineTo(size.width, size.height)
-            lineTo(0f, size.height)
-            close()
-        }
-        drawPath(
-            path = area,
-            brush = Brush.verticalGradient(
+            val area = Path().apply {
+                addPath(line)
+                lineTo(size.width, size.height)
+                lineTo(0f, size.height)
+                close()
+            }
+            val areaBrush = Brush.verticalGradient(
                 0f to color.copy(alpha = fillAlpha),
                 1f to color.copy(alpha = 0f),
-            ),
-        )
-        drawPath(
-            path = line,
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-    }
+            )
+            val strokeStyle = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+            onDrawBehind {
+                drawPath(path = area, brush = areaBrush)
+                drawPath(path = line, color = color, style = strokeStyle)
+            }
+        },
+    )
 }

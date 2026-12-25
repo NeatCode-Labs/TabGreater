@@ -69,6 +69,18 @@ class FakeWatchlistRepository : WatchlistRepository {
     override suspend fun ensureDefault(): Long =
         watchlists.firstOrNull()?.id ?: seed(DEFAULT_NAME)
 
+    override suspend fun toggleItem(selectedWatchlistId: Long?, key: MarketKey): Boolean {
+        val id = selectedWatchlistId?.takeIf { watchlist(it) != null } ?: ensureDefault()
+        val current = itemsOf(id)
+        val existing = current.firstOrNull { it.key == key }
+        when {
+            existing != null -> removeItem(existing.id)
+            current.size >= Limits.MAX_ITEMS_PER_WATCHLIST -> return false
+            else -> addItems(id, listOf(key))
+        }
+        return true
+    }
+
     override fun observeItemCounts(): Flow<Map<Long, Int>> =
         combine(lists, items) { all, rows ->
             all.associate { list -> list.id to rows.count { it.watchlistId == list.id } }

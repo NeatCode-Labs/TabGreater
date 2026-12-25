@@ -1,5 +1,6 @@
 package com.neatcode.tabgreater.core.exchange.binance
 
+import com.neatcode.tabgreater.core.exchange.CandlePage
 import com.neatcode.tabgreater.core.exchange.ExchangeAdapter
 import com.neatcode.tabgreater.core.exchange.MarketSnapshot
 import com.neatcode.tabgreater.core.exchange.TickerBatch
@@ -12,9 +13,12 @@ import com.neatcode.tabgreater.core.model.Candle
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.Ticker
 import com.neatcode.tabgreater.core.model.Timeframe
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -46,11 +50,13 @@ class BinanceAdapter(
     futuresRestBase: String? = DEFAULT_FUTURES_REST_BASE.takeIf { restBase == DEFAULT_REST_BASE },
     futuresWsBase: String = if (wsBase == DEFAULT_WS_BASE) DEFAULT_FUTURES_WS_BASE else wsBase,
     interestBase: String? = BinanceInterestArchive.BASE.takeIf { futuresRestBase == DEFAULT_FUTURES_REST_BASE },
+    archiveBase: String? = BinanceArchives.BASE.takeIf { futuresRestBase == DEFAULT_FUTURES_REST_BASE },
 ) : ExchangeAdapter, BinanceFuturesData {
     override val id: ExchangeId = ExchangeId.BINANCE
     override val nativeTimeframes: Set<Timeframe> = Timeframe.entries.toSet()
 
     private val interestArchive = interestBase?.let { BinanceInterestArchive(client, it) }
+    private val klineArchives = archiveBase?.let { BinanceArchives(client, it) }
     private val spotRest = BinanceRest(client, restBase, futures = false, logger)
     // Share the connection pool while keeping the two APIs' request-weight cooldowns independent.
     private val futuresRest = futuresRestBase?.let { BinanceRest(client.newBuilder().build(), it, futures = true, logger) }
@@ -93,6 +99,16 @@ class BinanceAdapter(
         TickerBatch(spot.values + futures.values, spot.failures + futures.failures, spot.missing + futures.missing)
     }
 
+    override suspend fun fetchChartPage(
+        market: Market, timeframe: Timeframe, endTime: Long?, limit: Int,
+    ): CandlePage {
+        val restRows = fetchOHLCV(market, timeframe, endTime, limit)
+        if (restRows.isNotEmpty() || endTime == null || !market.isBinanceFuture) {
+            return CandlePage(restRows)
+        }
+        return klineArchives?.before(market, PriceBasis.LAST, timeframe, endTime, limit) ?: CandlePage(emptyList(), false)
+    }
+
     override suspend fun fetchOHLCV(market: Market, timeframe: Timeframe, endTime: Long?, limit: Int): List<Candle> =
         (if (market.isBinanceFuture) futuresRest ?: unavailableFutures() else spotRest)
             .candles(market, timeframe, endTime, limit)
@@ -105,38 +121,63 @@ class BinanceAdapter(
             val bookSocket = if (market.isBinanceFuture) futuresPublicStreams else spotStreams
             bySocket.getOrPut(marketSocket, ::linkedMapOf)[market.stream("miniTicker")] = market
             bySocket.getOrPut(bookSocket, ::linkedMapOf)[market.stream("bookTicker")] = market
+            if (market.isBinanceFuture && market.tradingSchedule == MarketHours.TRADFI_SESSION) {
+                bySocket.getOrPut(marketSocket, ::linkedMapOf)[market.stream("markPrice")] = market
+            }
         }
         val latest = HashMap<MarketKey, Ticker>()
         val lastQuoteAt = HashMap<MarketKey, Long>()
         val earlyBooks = HashMap<MarketKey, Pair<Long, BookTickerEvent>>()
+        val earlyMarkPrices = HashMap<MarketKey, Pair<Double?, Double?>>()
         bySocket.map { (socket, routes) ->
             socket.watch(routes.keys).map { (stream, data) -> TickerFrame(routes.getValue(stream), stream, data) }
         }.merge().collect { (market, stream, data) ->
-            val ticker = if (stream.endsWith("@bookTicker")) {
-                val now = System.nanoTime()
-                val previous = lastQuoteAt[market.key]
-                if (previous != null && now - previous < QUOTE_PUSH_INTERVAL_NS) return@collect
-                val quote = data.decodeOrNull<BookTickerEvent>() ?: return@collect
-                val base = latest[market.key]
-                if (base == null) {
-                    // The two futures sockets can connect in either order. Never emit a book
-                    // as a trade, but keep the most recent quote for the first mini ticker.
-                    earlyBooks[market.key] = now to quote
-                    return@collect
+            val ticker = when {
+                stream.endsWith("@markPrice") -> {
+                    val event = data.decodeOrNull<MarkPriceEvent>() ?: return@collect
+                    val mark = event.markPrice.positivePrice()
+                    val index = event.indexPrice.positivePrice()
+                    if (mark == null && index == null) return@collect
+                    earlyMarkPrices[market.key] = mark to index
+                    val base = latest[market.key] ?: return@collect
+                    base.copy(
+                        markPrice = mark ?: base.markPrice,
+                        indexPrice = index ?: base.indexPrice,
+                        confirmsPrice = false,
+                    )
                 }
-                lastQuoteAt[market.key] = now
-                quote.applyTo(base, confirmsPrice = false)
-            } else {
-                val event = data.decodeOrNull<MiniTickerEvent>() ?: return@collect
-                val now = System.nanoTime()
-                val previous = latest[market.key]?.takeIf {
-                    now - (lastQuoteAt[market.key] ?: now) < QUOTE_TTL_NS
+                stream.endsWith("@bookTicker") -> {
+                    val now = System.nanoTime()
+                    val previous = lastQuoteAt[market.key]
+                    if (previous != null && now - previous < QUOTE_PUSH_INTERVAL_NS) return@collect
+                    val quote = data.decodeOrNull<BookTickerEvent>() ?: return@collect
+                    val base = latest[market.key]
+                    if (base == null) {
+                        // The two futures sockets can connect in either order. Never emit a book
+                        // as a trade, but keep the most recent quote for the first mini ticker.
+                        earlyBooks[market.key] = now to quote
+                        return@collect
+                    }
+                    lastQuoteAt[market.key] = now
+                    quote.applyTo(base, confirmsPrice = false)
                 }
-                val trade = event.toTicker(market.key, previous) ?: return@collect
-                val early = earlyBooks.remove(market.key)?.takeIf { now - it.first < QUOTE_TTL_NS }
-                if (early == null) trade else {
-                    lastQuoteAt[market.key] = early.first
-                    early.second.applyTo(trade, confirmsPrice = true)
+                else -> {
+                    val event = data.decodeOrNull<MiniTickerEvent>() ?: return@collect
+                    val now = System.nanoTime()
+                    val previous = latest[market.key]?.takeIf {
+                        now - (lastQuoteAt[market.key] ?: now) < QUOTE_TTL_NS
+                    }
+                    val trade = event.toTicker(market.key, previous) ?: return@collect
+                    val marks = earlyMarkPrices[market.key]
+                    val enriched = if (marks == null) trade else trade.copy(
+                        markPrice = marks.first ?: trade.markPrice,
+                        indexPrice = marks.second ?: trade.indexPrice,
+                    )
+                    val early = earlyBooks.remove(market.key)?.takeIf { now - it.first < QUOTE_TTL_NS }
+                    if (early == null) enriched else {
+                        lastQuoteAt[market.key] = early.first
+                        early.second.applyTo(enriched, confirmsPrice = true)
+                    }
                 }
             }
             latest[market.key] = ticker
@@ -194,7 +235,26 @@ class BinanceAdapter(
 
     override suspend fun fetchFuturesPriceCandles(
         market: Market, source: BinanceFuturesPrice, timeframe: Timeframe, endTime: Long?, limit: Int,
-    ): List<Candle> = requireFutures(market).candles(market, timeframe, endTime, limit, source)
+    ): List<Candle> {
+        val restRows = requireFutures(market).candles(market, timeframe, endTime, limit, source)
+        if (restRows.isNotEmpty() || endTime == null) return restRows
+        return klineArchives?.before(market, source.toPriceBasis(), timeframe, endTime, limit)?.candles.orEmpty()
+    }
+
+    override suspend fun fetchPriceCandles(
+        market: Market, source: PriceBasis, timeframe: Timeframe, endTime: Long?, limit: Int,
+    ): List<Candle> = when (source) {
+        PriceBasis.LAST -> fetchChartPage(market, timeframe, endTime, limit).candles
+        PriceBasis.MARK -> fetchFuturesPriceCandles(market, BinanceFuturesPrice.MARK, timeframe, endTime, limit)
+        PriceBasis.INDEX -> fetchFuturesPriceCandles(market, BinanceFuturesPrice.INDEX, timeframe, endTime, limit)
+    }
+
+    override fun watchPriceCandles(market: Market, source: PriceBasis, timeframe: Timeframe): Flow<Candle> =
+        when (source) {
+            PriceBasis.LAST -> watchKlines(market, timeframe)
+            PriceBasis.MARK -> watchFuturesPriceCandles(market, BinanceFuturesPrice.MARK, timeframe)
+            PriceBasis.INDEX -> watchFuturesPriceCandles(market, BinanceFuturesPrice.INDEX, timeframe)
+        }
 
     override fun watchFuturesPriceCandles(market: Market, source: BinanceFuturesPrice, timeframe: Timeframe): Flow<Candle> = flow {
         val rest = requireFutures(market)
@@ -208,7 +268,7 @@ class BinanceAdapter(
                 previous = latest
             }
             val failure = result.exceptionOrNull()
-            if (failure != null) logger("binance: ${source.name.lowercase()} candles failed: ${failure.message}")
+            if (failure != null) logger("binance: ${source.name.lowercase(Locale.ROOT)} candles failed: ${failure.message}")
             delay(if (failure == null) PRICE_CANDLE_POLL_MS else maxOf(PRICE_STALE_MS, failure.retryDelayMs()))
         }
     }
@@ -245,7 +305,7 @@ class BinanceAdapter(
 private val Market.isBinanceFuture: Boolean
     get() = instrumentKind == InstrumentKind.PERPETUAL || key.base.startsWith("PERP_")
 
-private fun Market.stream(name: String) = "${nativeSymbol.lowercase()}@$name"
+private fun Market.stream(name: String) = "${nativeSymbol.lowercase(Locale.ROOT)}@$name"
 
 private data class TickerFrame(val market: Market, val stream: String, val data: JsonObject)
 
@@ -284,6 +344,8 @@ private data class MiniTickerEvent(
             bid = previous?.bid,
             ask = previous?.ask,
             timestamp = eventTime,
+            indexPrice = previous?.indexPrice,
+            markPrice = previous?.markPrice,
         )
     }
 }

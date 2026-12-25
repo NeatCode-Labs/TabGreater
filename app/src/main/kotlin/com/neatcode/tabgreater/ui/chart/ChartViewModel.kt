@@ -11,10 +11,10 @@ import com.neatcode.tabgreater.core.data.flow.throttleLatest
 import com.neatcode.tabgreater.core.data.settings.AppSettings
 import com.neatcode.tabgreater.core.data.settings.WatchlistRefreshRates
 import com.neatcode.tabgreater.core.live.MarketDataRepository
-import com.neatcode.tabgreater.core.exchange.binance.BinanceFuturesData
-import com.neatcode.tabgreater.core.exchange.bingx.BingxAdapter
+import com.neatcode.tabgreater.core.exchange.DerivativesData
 import com.neatcode.tabgreater.core.model.Limits
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.ui.displayLabel
 import com.neatcode.tabgreater.core.model.PriceFormat
@@ -31,6 +31,7 @@ import com.neatcode.tabgreater.feature.chart.DrawingState
 import com.neatcode.tabgreater.feature.chart.IndicatorCatalogue
 import com.neatcode.tabgreater.feature.chart.MagnetMode
 import com.neatcode.tabgreater.ui.watchlist.changePct
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -79,25 +80,15 @@ class ChartViewModel(
     private val chartSettings: ChartPreferences,
     private val appSettings: AppSettings,
     val drawingState: StateFlow<DrawingState>,
-    private val futures: BinanceFuturesData? = null,
-    private val bingx: BingxAdapter? = null,
+    private val derivatives: DerivativesData? = null,
 ) : ViewModel() {
 
-    internal fun availableInterval(current: Timeframe) = bingx?.availableInterval(key, current)
-    internal fun cachedHistory(timeframe: Timeframe) = bingx?.observeCachedChart(key, timeframe)
+    // The standalone macro reference series have no exchange ticker or catalogue.
+    internal val referenceSettings get() = chartSettings.settings
 
-    internal val bingxHistoryEnabledWhileFollowed: Flow<Boolean?> = combine(
-        watchlistRepository.observeAllKeys(),
-        appSettings.bingxHistoryEnabled,
-    ) { keys, enabled -> enabled.takeIf { key in keys } }.distinctUntilChanged()
-
-    internal fun setBingxHistoryEnabled(enabled: Boolean) {
-        viewModelScope.launch { appSettings.setBingxHistoryEnabled(enabled) }
-    }
-
-    internal fun futuresMetrics(market: Market) = observeFuturesMetrics(futures, market)
+    internal fun futuresMetrics(market: Market) = observeFuturesMetrics(derivatives, market)
     internal fun openInterestHistory(market: Market, timeframe: Timeframe, oldest: Flow<Long?>, before: Long?) =
-        observeInterestHistory(futures, market, timeframe, oldest, before)
+        observeInterestHistory(derivatives, market, timeframe, oldest, before)
 
     private val drawingCommandFlow = MutableStateFlow<DrawingCommand?>(null)
     private var drawingSeq = 0
@@ -159,13 +150,14 @@ class ChartViewModel(
         combine(marketFlow, tickerFlow, sparkFlow) { lookup, ticker, spark -> Triple(lookup, ticker, spark) }
 
     /** Items of the watchlist the tab row currently shows — the list the ★ adds to / removes from. */
-    private val currentListFlow: Flow<Pair<Long, List<WatchlistItem>>?> =
+    private val currentListFlow: Flow<List<WatchlistItem>?> =
         combine(watchlistRepository.observeWatchlists(), appSettings.selectedWatchlistId) { lists, selected ->
             (lists.firstOrNull { it.id == selected } ?: lists.firstOrNull())?.id
         }
             .distinctUntilChanged()
             .flatMapLatest { id ->
-                if (id == null) flowOf(null) else watchlistRepository.observeItems(id).map { id to it }
+                // A first chart link can precede Main. Only a star tap needs to create it.
+                if (id == null) flowOf<List<WatchlistItem>?>(emptyList()) else watchlistRepository.observeItems(id)
             }
             .catch { e ->
                 Log.w(TAG, "watchlist membership unavailable", e)
@@ -182,11 +174,9 @@ class ChartViewModel(
         currentListFlow,
         chartSettings.settings,
         appSettings.shrinkZeros,
-        bingx?.observePause(key) ?: flowOf(null),
-    ) { (lookup, ticker, spark), list, settings, shrinkZeros, pause ->
+    ) { (lookup, ticker, spark), list, settings, shrinkZeros ->
         val state = buildState(lookup, ticker, spark, list, settings, shrinkZeros)
-        if (pause == null && ticker?.tradingPaused != true) state else state.copy(
-            tradingPause = pause,
+        if (ticker?.tradingPaused != true) state else state.copy(
             hasTrend = false,
             changeText = PriceFormat.NO_VALUE,
             askText = PriceFormat.NO_VALUE,
@@ -258,28 +248,18 @@ class ChartViewModel(
         drawingCommandFlow.compareAndSet(command, null)
     }
 
-    /**
-     * ★: adds the market to the selected watchlist, or removes it from there.
-     *
-     * Both ways of doing nothing are reported through [events] instead of leaving the tap silent:
-     * there is no watchlist at all, or the selected one already holds
-     * [Limits.MAX_ITEMS_PER_WATCHLIST] markets (`addItems` drops the key without a word).
-     */
+    /** A cold chart link can receive a tap before the UI has observed any lists. */
     fun toggleStar() {
         viewModelScope.launch {
-            val current = currentListFlow.first()
-            if (current == null) {
-                eventChannel.send(ChartEvent.NoWatchlist)
-                return@launch
-            }
-            val (listId, items) = current
-            val existing = items.firstOrNull { it.key == key }
-            when {
-                existing != null -> watchlistRepository.removeItems(listOf(existing.id))
-                items.size >= Limits.MAX_ITEMS_PER_WATCHLIST ->
+            try {
+                if (!watchlistRepository.toggleItem(appSettings.selectedWatchlistId.first(), key)) {
                     eventChannel.send(ChartEvent.WatchlistFull(Limits.MAX_ITEMS_PER_WATCHLIST))
-
-                else -> watchlistRepository.addItems(listId, listOf(key))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Watchlist update failed", e)
+                eventChannel.send(ChartEvent.WatchlistUpdateFailed)
             }
         }
     }
@@ -290,24 +270,28 @@ class ChartViewModel(
         lookup: MarketLookup,
         ticker: Ticker?,
         spark: Sparkline,
-        list: Pair<Long, List<WatchlistItem>>?,
+        items: List<WatchlistItem>?,
         settings: ChartSettings,
         shrinkZeros: Boolean,
     ): ChartUiState {
         val market = lookup.market
+        val displayedPrice = if (market?.tradingSchedule == MarketHours.TRADFI_SESSION && ticker?.indexPrice != null) {
+            ticker.indexPrice
+        } else {
+            ticker?.last
+        }
         fun price(value: Double?): String =
             if (value == null) PriceFormat.NO_VALUE
             else PriceFormat.formatPrice(value, market?.pricePrecision ?: PriceFormat.fallbackPrecision(value))
 
         // No ticker, no change: the window alone would describe a price the header is not showing.
-        val change = ticker?.let { changePct(SparkPeriod.HOURS_24, it, spark) }
-        val items = list?.second
+        val change = ticker?.let { changePct(SparkPeriod.HOURS_24, it, spark, displayedPrice) }
         return ChartUiState(
             key = key,
             market = market,
             pair = market?.displayLabel() ?: key.fallbackLabel,
             unavailable = lookup.resolved && market?.active != true,
-            priceText = price(ticker?.last),
+            priceText = price(displayedPrice),
             changeText = PriceFormat.formatChangePct(change),
             isUp = (change ?: 0.0) >= 0.0,
             hasTrend = change != null,
@@ -317,8 +301,7 @@ class ChartViewModel(
             lowText = price(ticker?.low24h),
             volumeText = ticker?.volumeBase24h?.let(::formatBaseVolume) ?: PriceFormat.NO_VALUE,
             starred = items?.any { it.key == key } == true,
-            // The ★ can only change something when there is a list and either the market is
-            // already in it (the tap un-stars) or the list still has room.
+            // Removing a market is possible even at the limit.
             canStar = items != null &&
                 (items.any { it.key == key } || items.size < Limits.MAX_ITEMS_PER_WATCHLIST),
             shrinkZeros = shrinkZeros,

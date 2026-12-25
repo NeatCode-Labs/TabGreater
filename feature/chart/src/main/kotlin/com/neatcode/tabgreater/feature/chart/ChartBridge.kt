@@ -10,15 +10,17 @@ import com.neatcode.tabgreater.core.data.repo.ChartDrawingRepository
 import com.neatcode.tabgreater.core.data.repo.MarketRepository
 import com.neatcode.tabgreater.core.exchange.CandlePage
 import com.neatcode.tabgreater.core.exchange.ChartDownload
+import com.neatcode.tabgreater.core.exchange.DerivativesData
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 import com.neatcode.tabgreater.core.exchange.ExchangeRegistry
 import com.neatcode.tabgreater.core.exchange.canRetryAutomatically
 import com.neatcode.tabgreater.core.exchange.exchangeFailureKind
 import com.neatcode.tabgreater.core.exchange.retryDelayMs
 import com.neatcode.tabgreater.core.model.Candle
+import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.Market
-import com.neatcode.tabgreater.core.exchange.binance.BinanceFuturesData
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.Timeframe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -56,7 +58,9 @@ class ChartBridge(
     private val registry: ExchangeRegistry,
     private val markets: MarketRepository,
     private val drawings: ChartDrawingRepository,
+    private val archives: ChartArchives? = null,
 ) {
+    internal fun supportsArchive(target: ChartTarget) = archives?.supports(target) == true
 
     /** Set by [ChartWebViewCache] when the WebView is created; live bars are pushed into it. */
     @Volatile
@@ -81,6 +85,9 @@ class ChartBridge(
 
     @Volatile
     private var previousHostGeneration = -1L
+
+    @Volatile
+    private var lastTargetHostGeneration = -1L
 
     @Volatile
     private var targetGeneration = 0L
@@ -198,6 +205,8 @@ class ChartBridge(
     /** Begins a market or timeframe transition and invalidates every older asynchronous reply. */
     fun onMarketChanged(target: ChartTarget, hostToken: Long, keepVisible: Boolean = false): Long {
         if (!isCurrentHost(hostToken)) return targetGeneration
+        previousHostGeneration = lastTargetHostGeneration
+        lastTargetHostGeneration = hostToken
         previousTarget = currentTarget
         previousTargetGeneration = targetGeneration
         currentTarget = target
@@ -210,6 +219,16 @@ class ChartBridge(
         drawingStateFlow.value = DrawingState.IDLE
         close()
         return targetGeneration
+    }
+
+    /** Drops cached drawing JSON for non-active markets under memory pressure (Room remains durable). */
+    fun trimMemory() {
+        val activeKey = currentTarget?.market
+        if (activeKey == null) {
+            latestDrawings.clear()
+        } else {
+            latestDrawings.keys.retainAll(setOf(activeKey))
+        }
     }
 
     /**
@@ -265,7 +284,7 @@ class ChartBridge(
         recoveryPolicy.onHealthyChart()
     }
 
-    private fun markDataUnavailable(req: Req, pageToken: Long, error: ChartRpcFailure) {
+    private fun markDataUnavailable(req: Req, pageToken: Long, error: ChartRpcFailure, automaticRetryInMs: Long?) {
         if (!isCurrentRequest(req, pageToken)) return
         val target = currentTarget ?: return
         availabilityState.value = ChartAvailability.Unavailable(
@@ -274,6 +293,8 @@ class ChartBridge(
             retryable = error.retryable,
             retryAfterMs = error.retryAfterMs,
             failureKind = runCatching { ExchangeFailureKind.valueOf(error.failureKind) }.getOrNull(),
+            automaticRetryAtElapsed = automaticRetryInMs?.takeIf { it > 0 }
+                ?.let { android.os.SystemClock.elapsedRealtime() + it },
         )
     }
 
@@ -318,6 +339,10 @@ class ChartBridge(
                 if (!isCurrentRequest(req, pageToken)) return staleReply(reply, req)
                 getBars(req, reply, pageToken)
             }
+            ChartProtocol.ACTION_GET_ARCHIVE -> {
+                if (!isCurrentRequest(req, pageToken)) return staleReply(reply, req)
+                getArchive(req, reply, pageToken)
+            }
             ChartProtocol.ACTION_SUBSCRIBE_BAR -> {
                 if (!isCurrentRequest(req, pageToken)) return staleReply(reply, req)
                 subscribeBar(req, reply, pageToken)
@@ -336,8 +361,16 @@ class ChartBridge(
             }
             ChartProtocol.ACTION_HISTORY -> {
                 if (!isCurrentRequest(req, pageToken)) return
+                // Personal archives may predate the Unix epoch. Trading feeds
+                // still use a positive timestamp as their pagination cursor.
+                val target = currentTarget ?: return
+                val market = target.market
+                val earliest = if (supportsArchive(target) ||
+                    market.exchange == ExchangeId.INDICES && market.base.startsWith("REF_")) {
+                    EARLIEST_REFERENCE_MS
+                } else 1L
                 decode(req, ChartHistory.serializer())?.takeIf {
-                    it.count > 0 && it.first in 1..it.last
+                    it.count > 0 && it.first in earliest..it.last
                 }?.let { historyState.value = it }
             }
             ChartProtocol.ACTION_SCALE_STATE -> {
@@ -359,6 +392,7 @@ class ChartBridge(
                                 retryable = state.retryable,
                                 retryAfterMs = state.retryAfterMs,
                             ),
+                            state.automaticRetryInMs,
                         )
                     }
                 }
@@ -486,9 +520,9 @@ class ChartBridge(
             require(before in day..System.currentTimeMillis() && before % day == 0L)
             if (target != currentTarget) return@withContext null
             val adapter = registry.getOrNull(market.key.exchange) ?: return@withContext null
-            val source = target.source
-            val page = if (source != null && adapter is BinanceFuturesData) {
-                CandlePage(adapter.fetchFuturesPriceCandles(market, source, frame, before, 500))
+            val source = target.source?.takeIf { it != PriceBasis.LAST }
+            val page = if (source != null && adapter is DerivativesData) {
+                CandlePage(adapter.fetchPriceCandles(market, source, frame, before, 500))
             } else {
                 check(source == null)
                 adapter.fetchChartWindow(market, frame, before, 500, download)
@@ -498,6 +532,35 @@ class ChartBridge(
                 HistoryWindow(target.copy(timeframe = frame, before = before), result)
             } else null
         }
+
+    private fun getArchive(req: Req, reply: JavaScriptReplyProxy, pageToken: Long) {
+        val target = currentTarget
+        val provider = archives
+        val input = decode(req, ArchiveRequest.serializer())
+        if (input == null || target == null || provider == null || !provider.supports(target) ||
+            input.before != null && input.before <= 0L) {
+            return replyErr(reply, req.id, "Unavailable archive")
+        }
+        val current = { isCurrentRequest(req, pageToken) && currentTarget == target }
+        scope.launch(Dispatchers.IO) {
+            if (!current()) return@launch
+            try {
+                val history = provider.earlier(target, input.before)
+                if (!current()) return@launch
+                // Compact encoding omits absent OHLC for tens of thousands of single readings.
+                val json = kotlinx.serialization.json.Json.encodeToString(ArchivePage.serializer(), history)
+                val id = req.id ?: return@launch
+                val quotedId = kotlinx.serialization.json.JsonPrimitive(id)
+                post(reply, """{"id":$quotedId,"result":$json}""", current)
+                Log.d(CHART_LOG_TAG, "Archive ${target.market} ${target.timeframe.id}: ${history.points.size} points")
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                Log.w(CHART_LOG_TAG, "Unable to extend chart for ${target.market}", failure)
+                replyErr(reply, req.id, "Unable to load earlier history", guard = current)
+            }
+        }
+    }
 
     private fun getBars(req: Req, reply: JavaScriptReplyProxy, pageToken: Long) {
         val current = { isCurrentRequest(req, pageToken) }
@@ -541,10 +604,10 @@ class ChartBridge(
                 // KLineChart's `forward` branch is a bare `newBars.concat(dataList)` with no
                 // de-duplication, so a venue that treats endTime as inclusive would draw the seam
                 // bar twice. Adapters honour the exclusive contract; this is the backstop.
-                val source = currentTarget?.source
+                val source = currentTarget?.source?.takeIf { it != PriceBasis.LAST }
                 if (!current()) return@launch
-                val page = if (source != null && adapter is BinanceFuturesData) {
-                    CandlePage(adapter.fetchFuturesPriceCandles(market, source, timeframe, endTime, p.limit))
+                val page = if (source != null && adapter is DerivativesData) {
+                    CandlePage(adapter.fetchPriceCandles(market, source, timeframe, endTime, p.limit))
                 } else {
                     check(source == null)
                     adapter.fetchChartPage(market, timeframe, endTime, p.limit)
@@ -625,10 +688,10 @@ class ChartBridge(
             if (reply != null) replyOk(reply, id, JsonNull, current)
             var lastPushAt = 0L
             var lastOpenTime = Long.MIN_VALUE
-            val source = currentTarget?.source
+            val source = currentTarget?.source?.takeIf { it != PriceBasis.LAST }
             if (!current()) return@launch
             val bars = if (source != null) {
-                (adapter as? BinanceFuturesData)?.watchFuturesPriceCandles(market, source, timeframe) ?: return@launch
+                (adapter as? DerivativesData)?.watchPriceCandles(market, source, timeframe) ?: return@launch
             } else adapter.watchKlines(market, timeframe)
             bars
                 .catch { e -> Log.w(CHART_LOG_TAG, "live bars stopped for ${market.key}: ${e.message}") }
@@ -713,6 +776,7 @@ class ChartBridge(
     }
 
     private companion object {
+        const val EARLIEST_REFERENCE_MS = -2_208_988_800_000L // 1900-01-01 UTC
         const val LIVE_PUSH_INTERVAL_MS = 200L
     }
 }

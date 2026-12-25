@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.neatcode.tabgreater.R
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
+import com.neatcode.tabgreater.core.model.TradFiGroup
 import com.neatcode.tabgreater.ui.theme.TG
 import com.neatcode.tabgreater.ui.theme.TGType
 
@@ -83,11 +84,12 @@ fun SearchMarketFilterRow(
             onSelected = onSourceSelected,
         )
         Spacer(Modifier.width(8.dp))
-        val label = tradFi?.label ?: "TradFi"
+        val label = tradFi?.label ?: stringResource(R.string.search_tradfi_all)
         FilterMenu(
             label = label,
-            contentDescription = "TradFi filter, $label",
-            options = listOf(null to "All markets") + TradFiGroup.entries.map { it to it.label },
+            contentDescription = stringResource(R.string.search_filter_tradfi, label),
+            options = listOf(null to stringResource(R.string.search_markets_all)) +
+                TradFiGroup.entries.map { it to it.label },
             selected = tradFi,
             onSelected = onTradFiSelected,
         )

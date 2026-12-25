@@ -19,15 +19,15 @@ class ChartDeepLinkTest {
     @Test
     fun `lower-case escapes decode just as well`() {
         assertEquals(
-            MarketKey("kraken:BTC/EUR"),
-            chartDeepLinkKey("tabgreater://chart/kraken%3aBTC%2fEUR"),
+            MarketKey("gate:BTC/EUR"),
+            chartDeepLinkKey("tabgreater://chart/gate%3aBTC%2fEUR"),
         )
     }
 
     @Test
     fun `an unencoded key is a link too, as long as it is one segment`() {
         // Nothing sends this today, but a colon needs no escaping in a path segment.
-        assertEquals(MarketKey("mexc:ETH/USDT"), chartDeepLinkKey("tabgreater://chart/mexc:ETH%2FUSDT"))
+        assertEquals(MarketKey("hyperliquid:ETH/USDT"), chartDeepLinkKey("tabgreater://chart/hyperliquid:ETH%2FUSDT"))
     }
 
     @Test

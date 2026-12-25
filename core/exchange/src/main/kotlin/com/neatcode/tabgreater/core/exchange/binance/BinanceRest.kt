@@ -5,6 +5,7 @@ import com.neatcode.tabgreater.core.exchange.ExchangeRequests
 import com.neatcode.tabgreater.core.exchange.ExchangeUnavailableException
 import com.neatcode.tabgreater.core.exchange.TickerBatch
 import com.neatcode.tabgreater.core.exchange.tickerBatches
+import com.neatcode.tabgreater.core.model.AssetClass
 import com.neatcode.tabgreater.core.model.BinanceFuturesMetrics
 import com.neatcode.tabgreater.core.model.BinanceFuturesPrice
 import com.neatcode.tabgreater.core.model.BinanceOpenInterest
@@ -12,9 +13,12 @@ import com.neatcode.tabgreater.core.model.Candle
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.Ticker
 import com.neatcode.tabgreater.core.model.Timeframe
+import com.neatcode.tabgreater.core.model.TradFiGroup
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,7 +28,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -45,8 +49,8 @@ internal class BinanceRest(
         binanceJson.decodeFromString<ExchangeInfoDto>(get("$api/exchangeInfo", query)).symbols.mapNotNull { dto ->
             if (dto.status != "TRADING") return@mapNotNull null
             if (futures) {
-                if (dto.contractType !in perpetualTypes || dto.quoteAsset != "USDT" ||
-                    (dto.marginAsset != null && dto.marginAsset != "USDT") ||
+                if (dto.contractType !in perpetualTypes || dto.quoteAsset !in futuresQuoteAssets ||
+                    (dto.marginAsset != null && dto.marginAsset !in futuresQuoteAssets) ||
                     dto.baseAsset.isBlank() || '/' in dto.baseAsset
                 ) return@mapNotNull null
             } else if (!dto.isSpotTradingAllowed || !spotSymbolPart.matches(dto.baseAsset) ||
@@ -55,15 +59,24 @@ internal class BinanceRest(
 
             val baseAsset = if (futures) "PERP_${dto.baseAsset}" else dto.baseAsset
             val tick = dto.filters.firstOrNull { it.filterType == "PRICE_FILTER" }?.tickSize?.toBigDecimalOrNull()
+            val isTradFi = futures && dto.contractType == "TRADIFI_PERPETUAL"
+            val tradFiGroup = if (isTradFi) classifyBinanceTradFi(dto.underlyingType, dto.underlyingSubType) else null
+            val assetClass = when (tradFiGroup) {
+                TradFiGroup.STOCKS, TradFiGroup.ETFS -> AssetClass.STOCK
+                else -> AssetClass.CRYPTO
+            }
             Market(
                 key = MarketKey.of(ExchangeId.BINANCE, baseAsset, dto.quoteAsset),
                 nativeSymbol = dto.symbol,
                 pricePrecision = tick?.stripTrailingZeros()?.scale()?.coerceAtLeast(0)
                     ?: dto.pricePrecision?.takeIf { futures } ?: dto.quotePrecision,
                 tickSize = tick?.toDouble(),
+                assetClass = assetClass,
                 underlying = dto.baseAsset.takeIf { futures },
                 instrumentKind = if (futures) InstrumentKind.PERPETUAL else InstrumentKind.SPOT,
                 displayName = "${dto.baseAsset}/${dto.quoteAsset}.P".takeIf { futures },
+                tradingSchedule = if (isTradFi) MarketHours.TRADFI_SESSION else MarketHours.ALWAYS_24_7,
+                tradFiGroup = tradFiGroup,
             )
         }
     }
@@ -81,8 +94,14 @@ internal class BinanceRest(
             // All books cost 5 weight, versus 2 per symbol. Enrich only the successfully priced contracts.
             val books = if (covered.size >= 3) bookTickers(emptyList())
                 else covered.flatMap { bookTickers(it.symbolQuery()).entries }.associate { it.toPair() }
+            val tradFi = covered.filter { it.tradingSchedule == MarketHours.TRADFI_SESSION }
+            val premiums = if (tradFi.isEmpty()) emptyMap()
+                else if (tradFi.size >= 3) premiumIndices(emptyList())
+                else tradFi.flatMap { premiumIndices(it.symbolQuery()).entries }.associate { it.toPair() }
             return@withContext batch.copy(values = covered.associate { market ->
-                market.key to batch.values.getValue(market.key).withQuote(books[market.nativeSymbol])
+                market.key to batch.values.getValue(market.key)
+                    .withQuote(books[market.nativeSymbol])
+                    .withPremium(premiums[market.nativeSymbol])
             })
         }
         tickerBatches(markets.chunked(20)) { group ->
@@ -107,6 +126,12 @@ internal class BinanceRest(
             .onFailure { logger("binance: bookTicker failed: ${it.message}") }
             .getOrNull()?.associateBy { it.symbol }.orEmpty()
 
+    /** A failing premiumIndex never discards the 24h prices received by the matching ticker request. */
+    private suspend fun premiumIndices(query: List<Pair<String, String>>): Map<String, PremiumIndexDto> =
+        binanceAttempt { decodeRows<PremiumIndexDto>(get("$api/premiumIndex", query)) }
+            .onFailure { logger("binance: premiumIndex batch failed: ${it.message}") }
+            .getOrNull()?.associateBy { it.symbol }.orEmpty()
+
     suspend fun candles(market: Market, timeframe: Timeframe, endTime: Long?, limit: Int, source: BinanceFuturesPrice? = null): List<Candle> =
         withContext(Dispatchers.IO) {
             val path = when (source) {
@@ -122,16 +147,24 @@ internal class BinanceRest(
             ).withExclusiveEnd(endTime)
             val rows = binanceJson.parseToJsonElement(get(path, query)).jsonArray
             val now = System.currentTimeMillis()
-            rows.map { row ->
-                val cells = row.jsonArray
+            rows.mapNotNull { row ->
+                val cells = row as? JsonArray ?: return@mapNotNull null
+                if (cells.size < 7) return@mapNotNull null
+                val openTime = cells[0].jsonPrimitive.longOrNull ?: return@mapNotNull null
+                val open = cells[1].jsonPrimitive.content.finiteNumber() ?: return@mapNotNull null
+                val high = cells[2].jsonPrimitive.content.finiteNumber() ?: return@mapNotNull null
+                val low = cells[3].jsonPrimitive.content.finiteNumber() ?: return@mapNotNull null
+                val close = cells[4].jsonPrimitive.content.finiteNumber() ?: return@mapNotNull null
+                val volume = if (source == null) cells[5].jsonPrimitive.content.finiteNumber() ?: return@mapNotNull null else 0.0
+                val closeTime = cells[6].jsonPrimitive.longOrNull ?: return@mapNotNull null
                 Candle(
-                    openTime = cells[0].jsonPrimitive.long,
-                    open = cells[1].jsonPrimitive.content.toDouble(),
-                    high = cells[2].jsonPrimitive.content.toDouble(),
-                    low = cells[3].jsonPrimitive.content.toDouble(),
-                    close = cells[4].jsonPrimitive.content.toDouble(),
-                    volume = if (source == null) cells[5].jsonPrimitive.content.toDouble() else 0.0,
-                    closed = cells[6].jsonPrimitive.long < now,
+                    openTime = openTime,
+                    open = open,
+                    high = high,
+                    low = low,
+                    close = close,
+                    volume = volume,
+                    closed = closeTime < now,
                 )
             }.sortedBy(Candle::openTime)
         }
@@ -196,6 +229,22 @@ internal class BinanceRest(
     private companion object {
         val spotSymbolPart = Regex("[A-Za-z0-9]+")
         val perpetualTypes = setOf("PERPETUAL", "TRADIFI_PERPETUAL")
+        val futuresQuoteAssets = setOf("USDT", "USDC")
+        val equityUnderlyingTypes = setOf("EQUITY", "HK_EQUITY", "KR_EQUITY", "TW_EQUITY", "CN_EQUITY", "PREMARKET")
+
+        fun classifyBinanceTradFi(underlyingType: String?, subTypes: List<String>): TradFiGroup? {
+            val type = underlyingType?.trim()?.uppercase(Locale.ROOT).orEmpty()
+            val subs = subTypes.map { it.trim().uppercase(Locale.ROOT) }
+            return when {
+                "ETF" in subs -> TradFiGroup.ETFS
+                type in equityUnderlyingTypes -> TradFiGroup.STOCKS
+                type == "COMMODITY" -> TradFiGroup.COMMODITIES
+                type == "FX" -> TradFiGroup.FOREX
+                type == "INDEX" -> TradFiGroup.INDICES
+                type == "BOND" -> TradFiGroup.BONDS
+                else -> null
+            }
+        }
     }
 }
 
@@ -237,6 +286,8 @@ private data class SymbolDto(
     val pricePrecision: Int? = null,
     val contractType: String = "",
     val marginAsset: String? = null,
+    val underlyingType: String? = null,
+    val underlyingSubType: List<String> = emptyList(),
     val isSpotTradingAllowed: Boolean = false,
     val filters: List<FilterDto> = emptyList(),
 )
@@ -280,6 +331,12 @@ private data class BookTickerDto(val symbol: String, val bidPrice: String? = nul
 
 private fun Ticker.withQuote(quote: BookTickerDto?): Ticker =
     if (quote == null) this else copy(bid = quote.bidPrice.positivePrice(), ask = quote.askPrice.positivePrice())
+
+private fun Ticker.withPremium(premium: PremiumIndexDto?): Ticker =
+    if (premium == null) this else copy(
+        indexPrice = premium.indexPrice.positivePrice() ?: indexPrice,
+        markPrice = premium.markPrice.positivePrice() ?: markPrice,
+    )
 
 @Serializable
 private data class PremiumIndexDto(

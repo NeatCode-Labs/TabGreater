@@ -1,5 +1,7 @@
 package com.neatcode.tabgreater.core.data.repo
 
+import java.util.Locale
+
 /**
  * Pure query parsing for [MarketRepository.searchPage]. Kept free of Room so it can be unit tested
  * on the JVM.
@@ -22,7 +24,7 @@ internal data class MarketQuery(val base: String, val quote: String?) {
  * pattern safely; `/` survives because it separates base from quote.
  */
 internal fun normaliseSearchQuery(raw: String): String = buildString(raw.length) {
-    for (c in raw.trim().uppercase()) {
+    for (c in raw.trim().uppercase(Locale.ROOT)) {
         if (c in 'A'..'Z' || c in '0'..'9' || c == '/') append(c)
     }
 }
@@ -55,7 +57,7 @@ internal fun isCanonicalPairSearch(raw: String): Boolean {
 /** Pair spelling used to match display-name/native aliases without substring-matching similar bases. */
 internal fun normalisePairDisplayPrefix(raw: String): String? {
     if (!isCanonicalPairSearch(raw)) return null
-    val value = raw.trim().uppercase()
+    val value = raw.trim().uppercase(Locale.ROOT)
     val slash = value.indexOf('/')
     return "${value.substring(0, slash).trim()}/${value.substring(slash + 1).trim()}"
 }

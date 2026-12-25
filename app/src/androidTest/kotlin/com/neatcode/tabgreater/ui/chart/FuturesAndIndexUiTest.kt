@@ -27,7 +27,6 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.neatcode.tabgreater.core.model.BinanceFuturesMetrics
-import com.neatcode.tabgreater.core.model.BinanceFuturesPrice
 import com.neatcode.tabgreater.core.model.BinanceOpenInterest
 import com.neatcode.tabgreater.core.model.IndexCaps
 import com.neatcode.tabgreater.core.model.IndexSample
@@ -35,6 +34,7 @@ import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.Timeframe
 import com.neatcode.tabgreater.ui.theme.TabGreaterTheme
 import org.junit.Assert.assertEquals
@@ -59,7 +59,7 @@ class FuturesAndIndexUiTest {
             BinanceOpenInterest(now, 2193.151, 11_772_000.0))
         compose.setContent {
             var expanded by remember { mutableStateOf(false) }
-            var basis by remember { mutableStateOf<BinanceFuturesPrice?>(null) }
+            var basis by remember { mutableStateOf(PriceBasis.LAST) }
             var interest by remember { mutableStateOf(false) }
             TabGreaterTheme {
                 Column(Modifier.width(320.dp)) {
@@ -110,7 +110,7 @@ class FuturesAndIndexUiTest {
 
     @Test fun shortWindowDetailsCloseWithoutClearingTheSelectedPrice() {
         val now = System.currentTimeMillis()
-        val basis = mutableStateOf<BinanceFuturesPrice?>(null)
+        val basis = mutableStateOf(PriceBasis.LAST)
         val visible = mutableStateOf(true)
         val metrics = BinanceFuturesMetrics(5363.385, 5371.477, .0001, now + 23_000_000L, now,
             BinanceOpenInterest(now, 2193.151, 11_772_000.0))
@@ -128,7 +128,7 @@ class FuturesAndIndexUiTest {
         compose.onNodeWithText("Index price").performClick().assertIsSelected()
         compose.onNodeWithText("Close").performClick()
         compose.onNodeWithText("Mark price").assertDoesNotExist()
-        assertEquals(BinanceFuturesPrice.INDEX, basis.value)
+        assertEquals(PriceBasis.INDEX, basis.value)
     }
 
     @Test fun narrowToolbarRevealsTheActualPeriodAtStartupAndWhenSelectionChanges() {
@@ -186,7 +186,7 @@ class FuturesAndIndexUiTest {
                     Column(Modifier.width(width.value)) {
                         val split = separatePriceRow(width.value, scale.value)
                         ChartHeader(quote, compactStats = false, onBack = {}, onToggleStar = {}, showPrice = !split)
-                        ChartStats(quote, split) { FuturesDisclosure(BinanceFuturesPrice.INDEX, false) {} }
+                        ChartStats(quote, split) { FuturesDisclosure(PriceBasis.INDEX, false) {} }
                     }
                 }
             }

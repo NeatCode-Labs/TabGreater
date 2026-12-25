@@ -221,11 +221,13 @@ class ExchangeSocket(
         } else {
             client
         }
-        val socket = sessionClient.newWebSocket(
-            Request.Builder().url(url).build(),
-            SessionListener(finished, isReconnect),
-        )
-        synchronized(lock) { webSocket = socket }
+        val socket = synchronized(lock) {
+            if (!coroutineContext.isActive) return false
+            sessionClient.newWebSocket(
+                Request.Builder().url(url).build(),
+                SessionListener(finished, isReconnect),
+            ).also { webSocket = it }
+        }
         var recycled = false
         try {
             if (maxLifetimeMs > 0) {
@@ -254,8 +256,13 @@ class ExchangeSocket(
         private val isReconnect: Boolean,
     ) : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            hasOpened = true
-            _state.value = SocketState.OPEN
+            val active = synchronized(lock) {
+                if (this@ExchangeSocket.webSocket !== webSocket) return
+                hasOpened = true
+                _state.value = SocketState.OPEN
+                true
+            }
+            if (!active) return
             logger("$name: connected")
             onConnected?.invoke()
             if (isReconnect) onReconnected?.invoke()

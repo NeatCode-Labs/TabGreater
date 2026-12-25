@@ -328,6 +328,6 @@ class TickerModeCalculatorTest {
 
     private companion object {
         val BOOLS = listOf(true, false)
-        val KEYS = setOf(MarketKey("kraken:BTC/EUR"), MarketKey("binance:ETH/USDT"))
+        val KEYS = setOf(MarketKey("gate:BTC/EUR"), MarketKey("binance:ETH/USDT"))
     }
 }

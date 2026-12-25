@@ -29,20 +29,32 @@ class MarketStateTest {
         assertEquals(PriceFreshness.CURRENT, almostExpired.aged(519L).freshness)
         assertEquals(PriceFreshness.OLD, almostExpired.aged(520L).freshness)
         assertEquals(PriceFreshness.OLD, received.copy(confirmedAtEpochMs = 3L * day).aged(20L).freshness)
-        assertEquals(PriceFreshness.OLD, received.copy(confirmedAtEpochMs = day - 1L).aged(20L).freshness)
+        // Slight backward clock skew stays CURRENT; extreme future timestamps still age to OLD.
+        assertEquals(PriceFreshness.CURRENT, received.copy(confirmedAtEpochMs = day - 1L).aged(20L).freshness)
+        assertEquals(
+            PriceFreshness.OLD,
+            received.copy(confirmedAtEpochMs = day - MarketState.CLOCK_SKEW_TOLERANCE_MS - 1L).aged(20L).freshness,
+        )
+    }
+
+    @Test fun `TradFi session reports MARKET_CLOSED when transport is fresh but last execution is old`() {
+        val weekendTrade = Ticker(MarketKey("gate:PERP_AAPL/USDT"), 215.0, timestamp = 1_000_000L)
+        val state = MarketState(
+            ticker = weekendTrade,
+            confirmedAtElapsedMs = 10_000L,
+            confirmedAtEpochMs = 1_000_000L + 2L * 3_600_000L, // 2h after Friday close
+            tradingSchedule = MarketHours.TRADFI_SESSION,
+        )
+        assertEquals(PriceFreshness.MARKET_CLOSED, state.aged(15_000L).freshness)
+        // If transport itself goes stale (>10m since last confirmed receipt), it falls back to OLD.
+        assertEquals(PriceFreshness.OLD, state.aged(10_000L + MarketState.STALE_AFTER_MS).freshness)
     }
 
     @Test fun `repeated last price from a paused market stays old even with a current stream timestamp`() {
-        val quote = Ticker(MarketKey("bingx:PERP_DXY/USDT"), 101.0, timestamp = 2_000L,
+        val quote = Ticker(MarketKey("hyperliquid:PERP_BTC/USD"), 101.0, timestamp = 2_000L,
             tradingPaused = true, confirmsPrice = false)
         val state = MarketState(quote, confirmedAtElapsedMs = 20L, confirmedAtEpochMs = 2_000L)
         assertEquals(PriceFreshness.OLD, state.aged(21L).freshness)
-    }
-
-    @Test fun `old BingX statistics do not become fresh on receipt`() {
-        val old = Ticker(MarketKey("bingx:PERP_DXY/USDT"), 101.0, timestamp = 1_000_000L)
-        val state = MarketState(old, confirmedAtElapsedMs = 10L, confirmedAtEpochMs = 1_700_000L)
-        assertEquals(PriceFreshness.OLD, state.aged(10L).freshness)
     }
 
     @Test fun `reading an old Hyperliquid execution does not make its price fresh`() {

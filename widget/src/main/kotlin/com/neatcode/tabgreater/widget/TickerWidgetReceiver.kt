@@ -12,12 +12,15 @@ import com.neatcode.tabgreater.core.data.APP_SCOPE
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
 import com.neatcode.tabgreater.core.live.LiveTickerLauncher
 import com.neatcode.tabgreater.core.live.MarketDataRepository
-import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.context.GlobalContext
 
 /**
@@ -44,7 +47,7 @@ class TickerWidgetReceiver : GlanceAppWidgetReceiver() {
         // The binding may have changed since the last emission (a widget removed while the app was
         // force-stopped, a restore), so re-check the bound ids before repainting.
         glanceRefresher()?.notifyWidgetsChanged()
-        widgetScope()?.launch {
+        runPendingBroadcast {
             runCatching { glanceRefresher()?.refreshAll(includeSparklines = true) }
                 .onFailure { Log.w(TAG, "onUpdate refresh failed", it) }
         }
@@ -53,10 +56,8 @@ class TickerWidgetReceiver : GlanceAppWidgetReceiver() {
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         super.onDeleted(context, appWidgetIds)
         appWidgetIds.forEach { SparklineCache.forget(it) }
-        val scope = widgetScope()
-        val store = configStore()
-        if (scope == null || store == null) return
-        scope.launch {
+        val store = configStore() ?: return
+        runPendingBroadcast {
             runCatching {
                 val refresher = glanceRefresher()
                 if (refresher == null) appWidgetIds.forEach { store.remove(it) }
@@ -77,10 +78,8 @@ class TickerWidgetReceiver : GlanceAppWidgetReceiver() {
      */
     override fun onRestored(context: Context, oldWidgetIds: IntArray, newWidgetIds: IntArray) {
         super.onRestored(context, oldWidgetIds, newWidgetIds)
-        val scope = widgetScope()
-        val store = configStore()
-        if (scope == null || store == null) return
-        scope.launch {
+        val store = configStore() ?: return
+        runPendingBroadcast {
             val refresher = glanceRefresher()
             runCatching {
                 for (i in oldWidgetIds.indices) {
@@ -89,12 +88,7 @@ class TickerWidgetReceiver : GlanceAppWidgetReceiver() {
                     if (old == new) continue
                     val config = store.get(old) ?: continue
                     store.put(new, config)
-                    if (config.key.exchange == ExchangeId.BINGX && refresher != null) {
-                        refresher.deleteConfigs(intArrayOf(old))
-                        refresher.refreshOne(new, includeSparklines = true)
-                    } else {
-                        store.remove(old)
-                    }
+                    store.remove(old)
                 }
             }.onFailure { Log.w(TAG, "config restore failed", it) }
             refresher?.notifyWidgetsChanged()
@@ -108,8 +102,25 @@ class TickerWidgetReceiver : GlanceAppWidgetReceiver() {
         LiveTickerLauncher.onWidgetsChanged(context)
     }
 
+    /**
+     * Keeps the process alive across DataStore/Glance async work via `goAsync()`, bounded to stay
+     * well inside Android's 10 s broadcast ANR limit and always calling `finish()`.
+     */
+    private fun runPendingBroadcast(block: suspend () -> Unit) {
+        val scope = widgetScope() ?: return
+        val pending = goAsync() ?: return
+        scope.launch {
+            try {
+                withTimeoutOrNull(BROADCAST_TIMEOUT_MS) { block() }
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
     private companion object {
         const val TAG = "TickerWidget"
+        const val BROADCAST_TIMEOUT_MS = 8_000L
     }
 }
 
@@ -128,10 +139,20 @@ class RefreshAction : ActionCallback {
         val keys: Set<MarketKey> =
             runCatching { refresher?.observeWidgetKeys()?.first() }.getOrNull().orEmpty()
         if (keys.isNotEmpty()) {
-            runCatching { marketData()?.refresh(keys) }
-                .onFailure { Log.w(TAG, "manual ticker round failed", it) }
-            runCatching { sparklines()?.refresh(keys, SparkPeriod.HOURS_24) }
-                .onFailure { Log.w(TAG, "manual sparkline round failed", it) }
+            withTimeoutOrNull(REFRESH_TIMEOUT_MS) {
+                coroutineScope {
+                    listOf(
+                        async {
+                            runCatching { marketData()?.refresh(keys) }
+                                .onFailure { Log.w(TAG, "manual ticker round failed", it) }
+                        },
+                        async {
+                            runCatching { sparklines()?.refresh(keys, SparkPeriod.HOURS_24) }
+                                .onFailure { Log.w(TAG, "manual sparkline round failed", it) }
+                        },
+                    ).awaitAll()
+                }
+            }
         }
         val painted = runCatching { refresher?.refreshAll(includeSparklines = true, force = true) }
             .onFailure { Log.w(TAG, "manual refresh failed", it) }
@@ -142,6 +163,7 @@ class RefreshAction : ActionCallback {
 
     private companion object {
         const val TAG = "TickerWidget"
+        const val REFRESH_TIMEOUT_MS = 7_500L
     }
 }
 

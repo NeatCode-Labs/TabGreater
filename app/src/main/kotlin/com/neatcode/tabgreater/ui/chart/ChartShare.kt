@@ -207,21 +207,26 @@ internal object ChartShare {
     private suspend fun capture(activity: Activity, bounds: Rect): Bitmap {
         val bitmap = createBitmap(bounds.width(), bounds.height())
         return suspendCancellableCoroutine { cont ->
-            PixelCopy.request(
-                activity.window,
-                bounds,
-                bitmap,
-                { result ->
-                    if (result == PixelCopy.SUCCESS) {
-                        // Cancelled while the copy was in flight: nobody will receive the bitmap.
-                        cont.resume(bitmap) { _, _, _ -> bitmap.recycle() }
-                    } else {
-                        bitmap.recycle()
-                        cont.resumeWithException(IOException("PixelCopy failed: $result"))
-                    }
-                },
-                Handler(Looper.getMainLooper()),
-            )
+            try {
+                PixelCopy.request(
+                    activity.window,
+                    bounds,
+                    bitmap,
+                    { result ->
+                        if (result == PixelCopy.SUCCESS) {
+                            // Cancelled while the copy was in flight: nobody will receive the bitmap.
+                            cont.resume(bitmap) { _, _, _ -> bitmap.recycle() }
+                        } else {
+                            bitmap.recycle()
+                            cont.resumeWithException(IOException("PixelCopy failed: $result"))
+                        }
+                    },
+                    Handler(Looper.getMainLooper()),
+                )
+            } catch (t: Throwable) {
+                bitmap.recycle()
+                if (cont.isActive) cont.resumeWithException(t)
+            }
         }
     }
 

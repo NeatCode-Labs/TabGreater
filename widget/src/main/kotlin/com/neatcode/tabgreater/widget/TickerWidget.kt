@@ -6,7 +6,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -48,7 +47,6 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
-import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.TGColors
 import com.neatcode.tabgreater.core.model.TGDimens
 
@@ -69,32 +67,10 @@ class TickerWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        // Read once per update rather than per recomposition: it is a binder call, and the factor
-        // is a property of the launcher, not of the price that just ticked.
         val appWidgetId = runCatching { GlanceAppWidgetManager(context).getAppWidgetId(id) }
             .getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
-        val hostRatio = hostDrawRatio(context, appWidgetId)
-        provideContent { TickerWidgetContent(hostRatio, appWidgetId) }
+        provideContent { TickerWidgetContent(appWidgetId) }
     }
-
-    /**
-     * What fraction of the reported slot this host actually draws in ([hostDrawRatio]).
-     *
-     * The key is a launcher's own, so its type is whatever that launcher put there: One UI writes a
-     * float, another host could write a double. `Bundle.get` would cover both but is deprecated, so
-     * both typed getters are tried — each returns its default when the stored type does not match.
-     */
-    private fun hostDrawRatio(context: Context, appWidgetId: Int): Float = runCatching {
-        val options = AppWidgetManager.getInstance(context).getAppWidgetOptions(appWidgetId)
-            ?: return@runCatching 1f
-        if (!options.containsKey(OPTION_HOST_DRAW_RATIO)) return@runCatching 1f
-        val asDouble = options.getDouble(OPTION_HOST_DRAW_RATIO, Double.NaN)
-        if (!asDouble.isNaN()) {
-            hostDrawRatio(asDouble)
-        } else {
-            hostDrawRatio(options.getFloat(OPTION_HOST_DRAW_RATIO, Float.NaN))
-        }
-    }.getOrDefault(1f)
 
     companion object {
         /** The one preferences key of the widget state: the render model as JSON. */
@@ -102,23 +78,39 @@ class TickerWidget : GlanceAppWidget() {
     }
 }
 
-@Composable
-private fun TickerWidgetContent(hostRatio: Float, appWidgetId: Int) {
-    val context = LocalContext.current
-    val stored = currentState(TickerWidget.MODEL)?.let { decodeModel(it) }
-    val model = if (stored?.marketKey?.exchange == ExchangeId.BINGX) {
-        val bingxModels = remember { glanceRefresher()?.bingxModels }
-        val live = bingxModels?.collectAsState()?.value?.get(appWidgetId)
-        stored.forDisplay(live)
+/**
+ * What fraction of the reported slot this host actually draws in ([hostDrawRatio]).
+ *
+ * The key is a launcher's own, so its type is whatever that launcher put there: One UI writes a
+ * float, another host could write a double. `Bundle.get` would cover both but is deprecated, so
+ * both typed getters are tried — each returns its default when the stored type does not match.
+ */
+private fun readHostDrawRatio(context: Context, appWidgetId: Int): Float = runCatching {
+    val options = AppWidgetManager.getInstance(context).getAppWidgetOptions(appWidgetId)
+        ?: return@runCatching 1f
+    if (!options.containsKey(OPTION_HOST_DRAW_RATIO)) return@runCatching 1f
+    val asDouble = options.getDouble(OPTION_HOST_DRAW_RATIO, Double.NaN)
+    if (!asDouble.isNaN()) {
+        hostDrawRatio(asDouble)
     } else {
-        stored
+        hostDrawRatio(options.getFloat(OPTION_HOST_DRAW_RATIO, Float.NaN))
     }
+}.getOrDefault(1f)
+
+@Composable
+private fun TickerWidgetContent(appWidgetId: Int) {
+    val context = LocalContext.current
+    val model = currentState(TickerWidget.MODEL)?.let { decodeModel(it) }
     val backgroundArgb = model?.backgroundArgb ?: TGColors.SURFACE.toInt()
     val background = ColorProvider(Color(backgroundArgb))
     // The user may have picked yellow: what the widget writes on it is decided by contrast, not by
     // the fixed dark-theme foreground ([WidgetPalette]).
     val styles = Styles(WidgetPalette.of(backgroundArgb))
-    val slot = drawnSlotOf(LocalSize.current, hostRatio)
+    val reportedSize = LocalSize.current
+    // Re-read when the launcher resizes the widget so a warm Glance session tracks One UI
+    // `hsResizeRatio` changes without needing a full session restart.
+    val hostRatio = remember(reportedSize, appWidgetId) { readHostDrawRatio(context, appWidgetId) }
+    val slot = drawnSlotOf(reportedSize, hostRatio)
     val padH = horizontalPaddingDp(slot.height.value)
     val padV = verticalPaddingDp(slot.height.value)
     val root = GlanceModifier

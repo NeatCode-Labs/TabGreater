@@ -1,7 +1,7 @@
 package com.neatcode.tabgreater.widget
 
-import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.InstrumentKind
@@ -49,6 +49,8 @@ data class WidgetRenderModel(
     val hasChange: Boolean = true,
     /** Instrument type, unit and settlement details for the widget's freshness line. */
     val marketContext: String = "",
+    /** True while a TradFi session market is outside regular trading hours (e.g. weekend). */
+    val marketClosed: Boolean = false,
 ) {
     /** The market this widget is bound to, or `null` if the stored key no longer parses. */
     val marketKey: MarketKey? get() = MarketKey.parseOrNull(key)
@@ -75,6 +77,7 @@ data class WidgetRenderModel(
         }
         return listOfNotNull(
             contextForDisplay().takeIf(String::isNotBlank),
+            "Closed".takeIf { marketClosed },
             updatedLabel.takeIf(String::isNotBlank)?.let(updated),
         ).joinToString(" · ")
     }
@@ -87,35 +90,6 @@ data class WidgetRenderModel(
         val type = details.substringBefore(" · ")
         return if (InstrumentKind.entries.any { it.label == type }) details else marketContext
     }
-}
-
-/** Only static fields cross into durable Glance state for BingX. */
-internal fun WidgetRenderModel.forGlanceStorage(): WidgetRenderModel =
-    if (marketKey?.exchange == ExchangeId.BINGX) {
-        WidgetRenderModel(
-            key = key,
-            exchange = exchange,
-            pair = pair,
-            price = PriceFormat.NO_VALUE,
-            change = PriceFormat.NO_VALUE,
-            changeUp = false,
-            hasData = false,
-            stale = true,
-            updatedLabel = "",
-            backgroundArgb = backgroundArgb,
-            showSparkline = showSparkline,
-            hasChange = false,
-            marketContext = marketContext,
-        )
-    } else {
-        this
-    }
-
-/** An old process model cannot override a different pair or appearance selected in Glance. */
-internal fun WidgetRenderModel.forDisplay(live: WidgetRenderModel?): WidgetRenderModel {
-    if (marketKey?.exchange != ExchangeId.BINGX) return this
-    val placeholder = forGlanceStorage()
-    return live?.takeIf { it.forGlanceStorage() == placeholder } ?: placeholder
 }
 
 /** Outcome sides lead so a long question cannot hide the only distinction in a widget/result row. */
@@ -140,9 +114,9 @@ private fun compactOutcomeHeadline(side: String, participant: String): String {
     if (words.size < 2) return full
     val city = words.indexOfFirst { it.equals("city", ignoreCase = true) }
     val locationWords = if (city >= 0) {
-        words.take(city).map { it.take(2).uppercase() } + words[city].take(1).uppercase()
+        words.take(city).map { it.take(2).uppercase(Locale.ROOT) } + words[city].take(1).uppercase(Locale.ROOT)
     } else {
-        words.dropLast(1).map { it.take(1).uppercase() }
+        words.dropLast(1).map { it.take(1).uppercase(Locale.ROOT) }
     }
     val compact = "$side · ${locationWords.joinToString("")} ${words.last()}"
     return compact.takeIf { it.length < full.length } ?: full
@@ -177,11 +151,17 @@ internal object WidgetModelFactory {
         isStale: Boolean? = null,
         historyAnchor: Double? = spark.firstOrNull()?.toDouble(),
         market: Market? = null,
+        marketClosed: Boolean = false,
     ): WidgetRenderModel {
         val index = MarketIndex.from(config.key)
+        val displayedPrice = displayedPriceOf(ticker, market)
         val changePct = if (index != null) ticker?.changePct24h else
-            ticker?.let { it.changePct24h ?: derivedChangePct(it) ?: windowChangePct(it, historyAnchor) }
-        val precision = pricePrecision ?: PriceFormat.fallbackPrecision(ticker?.last)
+            ticker?.let {
+                it.changePct24h
+                    ?: derivedChangePct(displayedPrice ?: it.last, it)
+                    ?: windowChangePct(displayedPrice ?: it.last, historyAnchor)
+            }
+        val precision = pricePrecision ?: PriceFormat.fallbackPrecision(displayedPrice)
         val displayPair = index?.symbol ?: market?.compactWidgetLabel() ?: config.key.fallbackLabel
         val unit = PriceFormat.cardUnit(market?.unit, displayPair)
         val headline = if (unit != null) {
@@ -193,14 +173,17 @@ internal object WidgetModelFactory {
         }
         return WidgetRenderModel(
             key = config.key.value,
-            exchange = if (index != null) "DAILY INDEX" else config.key.exchange.displayName.uppercase(),
+            exchange = if (index != null) "DAILY INDEX" else config.key.exchange.displayName.uppercase(Locale.ROOT),
             pair = headline,
-            price = ticker?.let { index?.format(it.last) ?: shrink(PriceFormat.formatPriceCompact(it.last, precision)) } ?: PriceFormat.NO_VALUE,
+            price = displayedPrice?.let { index?.format(it) ?: shrink(PriceFormat.formatPriceCompact(it, precision)) } ?: PriceFormat.NO_VALUE,
             change = PriceFormat.formatChangePct(changePct),
             changeUp = (changePct ?: 0.0) >= 0.0,
             hasData = ticker != null,
-            stale = if (index != null) ticker == null || now - ticker.timestamp !in 0 until MarketIndex.DAY_MS
-                else isStale ?: (ticker == null || now - ticker.timestamp > STALE_AFTER_MS),
+            stale = when {
+                marketClosed -> false
+                index != null -> ticker == null || now - ticker.timestamp !in 0 until MarketIndex.DAY_MS
+                else -> isStale ?: (ticker == null || now - ticker.timestamp > STALE_AFTER_MS)
+            },
             updatedLabel = if (index != null) ticker?.let { dailyTime.format(Instant.ofEpochMilli(it.timestamp).atZone(zone)) }.orEmpty()
                 else confirmedAtEpochMs?.let { clockOf(it, zone) }.orEmpty(),
             backgroundArgb = config.blendedArgb,
@@ -208,8 +191,17 @@ internal object WidgetModelFactory {
             spark = spark,
             hasChange = changePct != null,
             marketContext = market?.let(::contextLabel).orEmpty(),
+            marketClosed = marketClosed,
         )
     }
+
+    /** Indicative index price for TradFi-session contracts when available, else last trade price. */
+    fun displayedPriceOf(ticker: Ticker?, market: Market?): Double? =
+        if (market?.tradingSchedule == MarketHours.TRADFI_SESSION && ticker?.indexPrice != null) {
+            ticker.indexPrice
+        } else {
+            ticker?.last
+        }
 
     private fun contextLabel(market: Market): String = buildList {
         add(market.instrumentKind.label)
@@ -243,17 +235,17 @@ internal object WidgetModelFactory {
      * (Kraken): measure across the 24 h sparkline window, whose first point is the real close of
      * 24 h ago (`downsampleCloses` keeps the first sample exact).
      */
-    private fun windowChangePct(ticker: Ticker, historyAnchor: Double?): Double? {
+    private fun windowChangePct(price: Double, historyAnchor: Double?): Double? {
         val first = historyAnchor ?: return null
         if (first <= 0.0 || !first.isFinite()) return null
-        return (ticker.last - first) / first * 100.0
+        return (price - first) / first * 100.0
     }
 
     /** Exchanges that only stream `open24h` still get a percentage instead of an em dash. */
-    private fun derivedChangePct(ticker: Ticker): Double? {
+    private fun derivedChangePct(price: Double, ticker: Ticker): Double? {
         val open = ticker.open24h ?: return null
         if (open <= 0.0 || !open.isFinite()) return null
-        return (ticker.last - open) / open * 100.0
+        return (price - open) / open * 100.0
     }
 
     private fun subscript(count: Int): String {

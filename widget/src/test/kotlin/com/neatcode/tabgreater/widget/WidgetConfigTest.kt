@@ -12,7 +12,7 @@ class WidgetConfigTest {
     @Test
     fun `json round trip keeps every field`() {
         val config = WidgetConfig(
-            key = MarketKey("kraken:BTC/EUR"),
+            key = MarketKey("gate:BTC/EUR"),
             backgroundArgb = 0xFF0F1A24L,
             alpha = 0.65f,
             showSparkline = false,
@@ -62,6 +62,6 @@ class WidgetConfigTest {
     }
 
     private companion object {
-        val KEY = MarketKey("kraken:BTC/EUR")
+        val KEY = MarketKey("gate:BTC/EUR")
     }
 }

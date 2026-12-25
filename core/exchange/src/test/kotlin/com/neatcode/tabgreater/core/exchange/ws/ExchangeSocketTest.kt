@@ -97,6 +97,17 @@ class ExchangeSocketTest {
         collector.cancel()
     }
 
+    @Test
+    fun `closing immediately after connect transitions to CLOSED without leaking OPEN state`() = runBlocking {
+        server.enqueue(MockResponse.Builder().webSocketUpgrade(serverListener).build())
+        val socket = newSocket()
+
+        socket.connect()
+        socket.close()
+
+        assertEquals(SocketState.CLOSED, socket.state.value)
+    }
+
     private fun newSocket() = ExchangeSocket(
         client = client,
         url = "ws://${server.hostName}:${server.port}/stream",

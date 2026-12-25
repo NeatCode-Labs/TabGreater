@@ -8,8 +8,10 @@ import com.neatcode.tabgreater.core.live.RefreshResult
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.Ticker
+import com.neatcode.tabgreater.core.model.TradFiGroup
 import com.neatcode.tabgreater.ui.testing.FakeAppSettings
 import com.neatcode.tabgreater.ui.testing.FakeMarketDataRepository
 import com.neatcode.tabgreater.ui.testing.FakeMarketRepository
@@ -129,7 +131,7 @@ class WatchlistPriceStatusTest {
 
     @Test
     fun `a slow first catalogue cannot hold back another exchange or round tiny imported prices to zero`() = runTest(dispatcher) {
-        val slow = MarketKey("kraken:BTC/EUR")
+        val slow = MarketKey("gate:BTC/EUR")
         val small = MarketKey("binance:ALT/BTC")
         val id = watchlists.ensureDefault()
         watchlists.addItems(id, listOf(slow, small))
@@ -694,6 +696,56 @@ class WatchlistPriceStatusTest {
         runCurrent()
         assertFalse(vm.uiState.value.refreshInProgress)
         assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+    }
+
+    @Test
+    fun `TradFi session market shows indicative indexPrice, Closed on weekend, and keeps header green`() = runTest(dispatcher) {
+        val nvda = MarketKey("gate:PERP_NVDA/USDT")
+        val id = watchlists.ensureDefault()
+        watchlists.addItems(id, listOf(nvda))
+        markets.put(
+            Market(
+                key = nvda,
+                nativeSymbol = "NVDA_USDT",
+                pricePrecision = 2,
+                instrumentKind = InstrumentKind.PERPETUAL,
+                displayName = "NVDA/USDT.P",
+                tradingSchedule = MarketHours.TRADFI_SESSION,
+                tradFiGroup = TradFiGroup.STOCKS,
+            ),
+        )
+        sparklines.setPoints(nvda, 138f, 140f)
+        live.states.value = mapOf(
+            nvda to MarketState(
+                ticker = Ticker(key = nvda, last = 140.0, indexPrice = 142.5, changePct24h = 2.1, timestamp = 1_000L),
+                confirmedAtElapsedMs = 0L,
+                confirmedAtEpochMs = 1_000L,
+                freshness = PriceFreshness.CURRENT,
+                tradingSchedule = MarketHours.TRADFI_SESSION,
+            ),
+        )
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        runCurrent()
+
+        val liveTile = vm.uiState.value.tiles.single()
+        assertEquals("142.5", liveTile.priceText)
+        assertEquals("Idx", liveTile.statusLabel)
+        assertEquals(142.5f, liveTile.spark!!.last(), 0.01f)
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+
+        live.states.value = mapOf(
+            nvda to live.states.value.getValue(nvda).copy(freshness = PriceFreshness.MARKET_CLOSED),
+        )
+        runCurrent()
+
+        val closedTile = vm.uiState.value.tiles.single()
+        assertEquals("Closed", closedTile.statusLabel)
+        assertEquals("142.5", closedTile.priceText)
+        assertTrue("MARKET_CLOSED must not raise a price issue", vm.uiState.value.priceIssues.isEmpty())
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+        vm.onBackground()
     }
 
     private fun marketState(

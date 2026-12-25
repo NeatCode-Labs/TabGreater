@@ -29,6 +29,7 @@ class ReorderState internal constructor(
     private val listState: LazyListState,
     private val onMove: (from: Int, to: Int) -> Unit,
     private val onDrop: () -> Unit,
+    private val onCancel: () -> Unit = {},
 ) {
     /** Key of the row under the finger, `null` when nothing is being dragged. */
     var draggedKey: Any? by mutableStateOf(null)
@@ -73,7 +74,11 @@ class ReorderState internal constructor(
         if (dropped) onDrop()
     }
 
-    fun cancel() = reset()
+    fun cancel() {
+        val wasDragging = draggedKey != null
+        reset()
+        if (wasDragging) onCancel()
+    }
 
     /**
      * Pixels the list should scroll so a row dragged past a viewport edge keeps moving,
@@ -125,11 +130,13 @@ fun rememberReorderState(
     listState: LazyListState,
     onMove: (from: Int, to: Int) -> Unit,
     onDrop: () -> Unit,
+    onCancel: () -> Unit = {},
 ): ReorderState {
     val move by rememberUpdatedState(onMove)
     val drop by rememberUpdatedState(onDrop)
+    val cancel by rememberUpdatedState(onCancel)
     return remember(listState) {
-        ReorderState(listState, { from, to -> move(from, to) }, { drop() })
+        ReorderState(listState, { from, to -> move(from, to) }, { drop() }, { cancel() })
     }
 }
 

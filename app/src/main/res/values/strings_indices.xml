@@ -26,7 +26,7 @@
     <string name="index_analysis_limits">The chart uses billions of USD for market cap and percent for dominance. These indices have no trading volume.</string>
     <string name="index_first">One daily reading is available. The chart needs two consecutive days.</string>
     <string name="index_disconnected">These readings are separated by gaps. The chart needs at least two consecutive periods.</string>
-    <string name="index_note">We use 125 assets to match the size of TradingView’s TOTAL basket. TabGreater uses CoinGecko’s USD market cap ranking, including stablecoins, so the assets and values can differ. Dominance is a share of TOTAL.</string>
+    <string name="index_note">We use the top 125 assets by CoinGecko’s USD market cap ranking, including stablecoins, so the assets and values can differ from other market-cap indices. Dominance is a share of TOTAL.</string>
     <string name="index_candle_limits">Weekly and monthly candles use the first, highest, lowest and last daily readings. They can miss intraday extremes. A candle needs two readings. The count shows days sampled out of the full period. Weeks start on Monday in UTC.</string>
     <string name="index_method">How these indices work</string>
     <string name="index_others">Rest</string>

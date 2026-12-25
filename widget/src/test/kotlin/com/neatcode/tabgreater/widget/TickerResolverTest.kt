@@ -23,7 +23,7 @@ import org.junit.Test
  */
 class TickerResolverTest {
 
-    private val key = MarketKey("kraken:BTC/EUR")
+    private val key = MarketKey("gate:BTC/EUR")
 
     @Test
     fun `the fresher REST snapshot beats a stale socket value`() = runTest {
@@ -99,18 +99,6 @@ class TickerResolverTest {
         assertEquals(12.5, resolved?.volumeBase24h)
         assertEquals(800_000.0, resolved?.volumeQuote24h)
         assertEquals(3.125, resolved?.changePct24h)
-    }
-
-    @Test
-    fun `BingX reads the in-process ticker and never queries the snapshot cache`() = runTest {
-        val bingxKey = MarketKey("bingx:PERP_DXY/USDT")
-        val live = Ticker(bingxKey, last = 103.15, timestamp = 1_000L)
-        val staleRoomRow = row(last = 104.0, timestamp = 2_000L).copy(marketKey = bingxKey.value)
-        val snapshots = FakeSnapshots(staleRoomRow)
-
-        assertEquals(live, TickerResolver(FakeMarketData(mapOf(bingxKey to live)), snapshots).resolve(bingxKey))
-        assertNull(TickerResolver(FakeMarketData(emptyMap()), snapshots).resolve(bingxKey))
-        assertTrue(snapshots.readKeys.isEmpty())
     }
 
     private fun ticker(last: Double, timestamp: Long) =

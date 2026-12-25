@@ -38,6 +38,7 @@ class SubscriptionBook(
     data class Released(val gone: List<String>, val isEmpty: Boolean)
 
     private val lock = Any()
+    private val flushLock = Any()
     private val refs = LinkedHashMap<String, Int>()
     private val pendingSubscribe = LinkedHashSet<String>()
     private val pendingUnsubscribe = LinkedHashSet<String>()
@@ -125,17 +126,19 @@ class SubscriptionBook(
     }
 
     private fun flushPending() {
-        val subscribe: List<String>
-        val unsubscribe: List<String>
-        synchronized(lock) {
-            subscribe = pendingSubscribe.toList()
-            unsubscribe = pendingUnsubscribe.toList()
-            pendingSubscribe.clear()
-            pendingUnsubscribe.clear()
-            flushJob = null
+        synchronized(flushLock) {
+            val subscribe: List<String>
+            val unsubscribe: List<String>
+            synchronized(lock) {
+                subscribe = pendingSubscribe.toList()
+                unsubscribe = pendingUnsubscribe.toList()
+                pendingSubscribe.clear()
+                pendingUnsubscribe.clear()
+                flushJob = null
+            }
+            if (subscribe.isEmpty() && unsubscribe.isEmpty()) return
+            onFlush(subscribe, unsubscribe)
         }
-        if (subscribe.isEmpty() && unsubscribe.isEmpty()) return
-        onFlush(subscribe, unsubscribe)
     }
 
     companion object {

@@ -23,8 +23,8 @@ class RoomMarketRepositoryTest {
         marketEntity("binance:BTC/USDT"),
         marketEntity("binance:ETH/EUR"),
         marketEntity("binance:EURI/USDT"),
-        marketEntity("kraken:BTC/EUR"),
-        marketEntity("mexc:BTC/USDT"),
+        marketEntity("gate:BTC/EUR"),
+        marketEntity("hyperliquid:BTC/USDT"),
     )
 
     private fun repository(
@@ -57,9 +57,9 @@ class RoomMarketRepositoryTest {
 
     @Test
     fun `search matches a base prefix`() = runTest {
-        val results = repository(adapters = binance(FakeExchangeAdapter(ExchangeId.KRAKEN))).searchPage("bt")
+        val results = repository(adapters = binance(FakeExchangeAdapter(ExchangeId.GATE))).searchPage("bt")
         assertEquals(
-            listOf("binance:BTC/EUR", "binance:BTC/USDT", "kraken:BTC/EUR"),
+            listOf("binance:BTC/EUR", "binance:BTC/USDT", "gate:BTC/EUR"),
             results.map { it.key.value },
         )
     }
@@ -145,8 +145,8 @@ class RoomMarketRepositoryTest {
 
     @Test
     fun `search splits on a slash`() = runTest {
-        val results = repository(adapters = binance(FakeExchangeAdapter(ExchangeId.KRAKEN))).searchPage(" btc / eu ")
-        assertEquals(listOf("binance:BTC/EUR", "kraken:BTC/EUR"), results.map { it.key.value })
+        val results = repository(adapters = binance(FakeExchangeAdapter(ExchangeId.GATE))).searchPage(" btc / eu ")
+        assertEquals(listOf("binance:BTC/EUR", "gate:BTC/EUR"), results.map { it.key.value })
     }
 
     @Test
@@ -184,7 +184,7 @@ class RoomMarketRepositoryTest {
     fun `search hides exchanges without an adapter`() = runTest {
         val results = repository(adapters = binance()).searchPage("btc")
         assertTrue(results.all { it.key.exchange == ExchangeId.BINANCE })
-        assertFalse(results.any { it.key.exchange == ExchangeId.MEXC })
+        assertFalse(results.any { it.key.exchange == ExchangeId.HYPERLIQUID })
     }
 
     @Test
@@ -270,13 +270,13 @@ class RoomMarketRepositoryTest {
     fun `getMarket ignores unsupported exchanges`() = runTest {
         val repo = repository(adapters = binance())
         assertNotNull(repo.getMarket(MarketKey("binance:BTC/EUR")))
-        assertNull(repo.getMarket(MarketKey("mexc:BTC/USDT")))
+        assertNull(repo.getMarket(MarketKey("hyperliquid:BTC/USDT")))
     }
 
     @Test
     fun `getMarkets returns only known supported keys`() = runTest {
         val found = repository(adapters = binance()).getMarkets(
-            listOf(MarketKey("binance:BTC/EUR"), MarketKey("mexc:BTC/USDT"), MarketKey("binance:DOGE/EUR")),
+            listOf(MarketKey("binance:BTC/EUR"), MarketKey("hyperliquid:BTC/USDT"), MarketKey("binance:DOGE/EUR")),
         )
         assertEquals(setOf(MarketKey("binance:BTC/EUR")), found.keys)
     }
@@ -370,7 +370,7 @@ class RoomMarketRepositoryTest {
         val binanceKeys = dao.all.filter { it.exchange == "binance" && it.active }.map { it.marketKey }.sorted()
         assertEquals(listOf("binance:BTC/EUR", "binance:SOL/EUR"), binanceKeys)
         // Other exchanges are untouched.
-        assertTrue(dao.all.any { it.marketKey == "kraken:BTC/EUR" })
+        assertTrue(dao.all.any { it.marketKey == "gate:BTC/EUR" })
     }
 
     @Test
@@ -408,32 +408,32 @@ class RoomMarketRepositoryTest {
 
     @Test
     fun `a partial Kraken snapshot keeps absent tokenized rows active`() = runTest {
-        val tokenized = stockEntity("kraken:AAPLX/USD", underlying = "AAPL").copy(updatedAt = 900_000L)
+        val tokenized = stockEntity("gate:AAPLX/USD", underlying = "AAPL").copy(updatedAt = 900_000L)
         val dao = FakeMarketDao(seed + tokenized)
         val adapter = FakeExchangeAdapter(
-            ExchangeId.KRAKEN,
-            listOf(market("kraken:BTC/EUR")),
+            ExchangeId.GATE,
+            listOf(market("gate:BTC/EUR")),
             complete = false,
         )
         val repo = repository(dao, adapter)
 
-        assertTrue(repo.refreshMarkets(ExchangeId.KRAKEN, force = true).isSuccess)
+        assertTrue(repo.refreshMarkets(ExchangeId.GATE, force = true).isSuccess)
 
         assertEquals(0, dao.deactivateStaleCalls)
-        assertEquals(true, repo.getMarket(MarketKey("kraken:AAPLX/USD"))?.active)
-        assertEquals(true, repo.getMarket(MarketKey("kraken:BTC/EUR"))?.active)
+        assertEquals(true, repo.getMarket(MarketKey("gate:AAPLX/USD"))?.active)
+        assertEquals(true, repo.getMarket(MarketKey("gate:BTC/EUR"))?.active)
     }
 
     @Test
     fun `refreshMarkets on an exchange without an adapter is a no-op success`() = runTest {
         val repo = repository(adapters = binance())
-        assertTrue(repo.refreshMarkets(ExchangeId.MEXC, force = true).isSuccess)
+        assertTrue(repo.refreshMarkets(ExchangeId.HYPERLIQUID, force = true).isSuccess)
     }
 
     @Test
     fun `refreshAll covers every supported exchange`() = runTest {
         val binanceAdapter = FakeExchangeAdapter(ExchangeId.BINANCE, listOf(market("binance:BTC/EUR")))
-        val krakenAdapter = FakeExchangeAdapter(ExchangeId.KRAKEN, listOf(market("kraken:BTC/EUR")))
+        val krakenAdapter = FakeExchangeAdapter(ExchangeId.GATE, listOf(market("gate:BTC/EUR")))
         repository(FakeMarketDao(), binanceAdapter, krakenAdapter).refreshAll(force = true)
         assertEquals(1, binanceAdapter.listMarketsCalls)
         assertEquals(1, krakenAdapter.listMarketsCalls)

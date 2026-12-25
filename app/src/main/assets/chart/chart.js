@@ -33,15 +33,155 @@
   var sub = null;                           // { gen: n, callback: fn }
   var candleType = 'candle_solid';
   var marketTitle = '{ticker} · {period}';
+  var archiveTitle = null;
   var indexPoints = null, dailyIndex = false, tradingBarSpace = null;
   var indexFit = null;
+  var archiveActive = false;
 
   function candleLegend() {
     if (dailyIndex) { return [{ title: 'Snapshot ', value: '{close}' }]; }
     var labels = [{ title: 'O', value: '{open}' }, { title: 'H', value: '{high}' },
                   { title: 'L', value: '{low}' }, { title: 'C', value: '{close}' }];
-    if (indexPoints) { labels.push({ title: '', value: '{samples}d' }); }
+    if (indexPoints) {
+      var weeklyInput = /w$/.test(indexPoints[0].samples);
+      labels.push({ title: '', value: weeklyInput ? '{samples}' : '{samples}d' });
+    }
     return labels;
+  }
+
+  function archiveLegend(row) {
+    var bar = row.current;
+    if (!chart.getChartStore().getCrosshair().paneId && !latestInPlot()) { return []; }
+    if (!bar.archiveSource) { return candleLegend(); }
+    var labels = bar.snapshot ? [{ title: bar.monthlyAverage ? 'Monthly avg ' : 'Snapshot ', value: '{close}' }] : candleLegend();
+    if (bar.samples) { labels.push({ title: '', value: '{samples}' }); }
+    labels.push({ title: '', value: '{archiveSource}' });
+    return labels;
+  }
+
+  function latestInPlot() {
+    var bars = chart.getDataList();
+    if (!bars.length) { return false; }
+    var x = chart.getXAxisPane().getXAxisComponent().convertToPixel(bars.length - 1);
+    var plot = plotArea();
+    return !!plot && x >= 0 && x < plot.width;
+  }
+
+  function updateArchiveMarks() {
+    var bars = chart.getDataList(), last = bars[bars.length - 1];
+    var showLast = !archiveActive || (!!last && !last.archiveSource && latestInPlot());
+    var template = archiveActive ? archiveLegend : candleLegend();
+    var styles = chart.getStyles();
+    if (styles.candle.priceMark.last.show === showLast &&
+        styles.candle.tooltip.legend.template === template) { return; }
+    chart.setStyles({
+      candle: { priceMark: { last: { show: showLast } }, tooltip: { legend: { template: template } } },
+      indicator: { tooltip: { showRule: showLast ? 'always' : 'follow_cross' } }
+    });
+  }
+
+  function archiveChanged() {
+    var first = chart.getDataList()[0];
+    var wasArchive = archiveActive;
+    archiveActive = !!(first && first.archiveSource);
+    if (archiveActive || wasArchive) { updateArchiveMarks(); }
+    if (archiveActive !== wasArchive) { fitLayout(); }
+  }
+
+  function clearArchive() { archiveActive = false; }
+
+  // The range still uses each snapshot's close. Filter the candle widget's draw input only,
+  // then paint the snapshot trace with the same axes as the regular candles. The pinned
+  // KLineCharts v10 widget has no public hook for omitting individual candles.
+  function installArchiveRenderer() {
+    var widget = chart.getDrawPaneById(CANDLE_PANE).getMainWidget();
+    function filterRows(view, skip) {
+      var each = view.eachChildren;
+      view.eachChildren = function (draw) {
+        if (!archiveActive) { return each.call(this, draw); }
+        return each.call(this, function (row, space, i) {
+          var bar = row.data.current;
+          if (!bar || !bar.archiveSource || !skip(bar)) { draw(row, space, i); }
+        });
+      };
+    }
+    filterRows(widget._candleBarView, function (bar) { return bar.snapshot; });
+    filterRows(widget._candleAreaView, function () { return true; });
+    var drawMain = widget.updateMainContent;
+    widget.updateMainContent = function (ctx) {
+      drawMain.call(this, ctx);
+      if (archiveActive) { drawArchive(ctx, this); }
+    };
+  }
+
+  function drawArchive(ctx, widget) {
+    var rows = chart.getChartStore().getVisibleRangeDataList();
+    var xAxis = chart.getXAxisPane().getXAxisComponent();
+    var yAxis = widget.getPane().getYAxisComponentById();
+    var bounds = widget.getBounding(), source = null, edges = [];
+    var halfSpace = chart.getBarSpace().bar / 2;
+    var segments = [], points = [];
+    rows.forEach(function (row) {
+      var bar = row.data.current;
+      if (!bar || !bar.archiveSource) { return; }
+      var x = row.x;
+      if (!source && x + halfSpace > 0 && x - halfSpace < bounds.width) {
+        source = bar.archiveSource + (bar.monthlyAverage ? ' monthly avg' : ' archive');
+      }
+      var next = row.data.next;
+      if (next && (next.archiveSource !== bar.archiveSource || next.breakBefore)) {
+        edges.push((x + xAxis.convertToPixel(row.dataIndex + 1)) / 2);
+      }
+      var showPoint = bar.snapshot || candleType === 'area';
+      if (points.length && (bar.breakBefore || !showPoint || row.data.prev.archiveSource !== bar.archiveSource)) {
+        segments.push(points);
+        points = [];
+      }
+      if (showPoint) { points.push({ x: x, y: yAxis.convertToPixel(bar.close) }); }
+    });
+    if (points.length) { segments.push(points); }
+    if (!source) { return; }
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = ctx.fillStyle = theme.axisText;
+    ctx.lineWidth = 1.5;
+    segments.forEach(function (points) {
+      ctx.beginPath();
+      if (points.length === 1) {
+        ctx.arc(points[0].x, points[0].y, 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.moveTo(points[0].x, points[0].y);
+        points.slice(1).forEach(function (point) { ctx.lineTo(point.x, point.y); });
+        ctx.stroke();
+      }
+    });
+    edges.forEach(function (edge) {
+      if (edge <= 0 || edge >= bounds.width) { return; }
+      ctx.strokeStyle = theme.crosshair;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.moveTo(edge, 0);
+      ctx.lineTo(edge, bounds.height);
+      ctx.stroke();
+    });
+    var label = source;
+    ctx.font = '10px ' + FAM;
+    var width = ctx.measureText(label).width + 10;
+    // Keep the low-price marker readable. On a short pane or manual zoom
+    // the source is still available in the chart caption and crosshair.
+    if (bounds.width >= width + 12 && bounds.height >= 240 && !rows.some(function (row) {
+      return row.data.current && row.x < width + 86 &&
+        yAxis.convertToPixel(row.data.current.low) > bounds.height - 35;
+    })) {
+      ctx.fillStyle = theme.separatorActive;
+      ctx.fillRect(6, bounds.height - 21, width, 16);
+      ctx.fillStyle = theme.axisText;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 11, bounds.height - 13);
+    }
+    ctx.restore();
   }
 
   /* ------------------------------------------------------------------ RPC */
@@ -66,7 +206,9 @@
           err.retryable = true;
           err.retryAfterMs = 0;
           reject(err);
-        }, RPC_TIMEOUT)
+        // The personal archive client allows up to 50 s. Venue calls keep
+        // their short deadline so this never changes live price retries.
+        }, action === 'getArchive' ? 60000 : RPC_TIMEOUT)
       };
       global.Native.postMessage(JSON.stringify({
         id: id, action: action, payload: payload || {},
@@ -207,6 +349,7 @@
     theme = mode === 'light' ? LIGHT_THEME : DARK_THEME;
     if (chart !== null) {
       chart.setStyles(buildStyles(theme));
+      if (archiveActive) { updateArchiveMarks(); }
       ours().forEach(function (o) { if (o.tgStyle) applyStyle(o, o.tgStyle); });
       fitLayout();
     }
@@ -354,12 +497,25 @@
   // Never spool years of minute bars in response to a single tap.
   var seek = 0, pageBusy = false, olderAvailable = false, pageFailed = false;
   var datedWindow = null, earlierEnd = null;
+  var extendHistory = false, archiveInfo = null, archiveFailed = false, archiveOnly = false;
+  var probeBudget = 0, archiveNext = false, archivePreview = false;
   function reportHistory() {
     var rows = chart && chart.getDataList();
-    if (rows && rows.length) notice('historyState', {
+    if (!rows || !rows.length) return;
+    var status = {
       first: rows[0].timestamp, last: rows[rows.length-1].timestamp, count: rows.length,
       more: olderAvailable, loading: pageBusy || seek > 0, failed: pageFailed, earlierEnd: earlierEnd
+    };
+    if (extendHistory) Object.assign(status, {
+      archiveStart: archiveInfo && archiveInfo.start, archiveEnd: archiveInfo && archiveInfo.through,
+      earlierSource: archiveInfo && archiveInfo.earlierSource, earlierThrough: archiveInfo && archiveInfo.earlierThrough,
+      monthlyThrough: archiveInfo && archiveInfo.monthlyThrough, archivePartial: !!(archiveInfo && archiveInfo.partial),
+      venueStart: archiveInfo && archiveInfo.venueStart,
+      archiveRelease: archiveInfo && archiveInfo.release, archiveStale: !!(archiveInfo && archiveInfo.stale),
+      archiveFailed: archiveFailed, venueFailure: archiveInfo && archiveInfo.venueFailure,
+      venueRetryAt: archiveInfo && archiveInfo.venueRetryAt
     });
+    notice('historyState', status);
   }
   function stopSeek() {
     if (seek) { seek = 0; reportHistory(); }
@@ -396,6 +552,79 @@
     goEarlier();
   }
 
+  // Ask the venue first. Never send a reference timestamp back to the exchange.
+  // This is a separate RPC so a slow archive cannot consume the live request budget.
+  function extendPage(params, gen, page, failure) {
+    var before = page.bars.length ? page.bars[0].timestamp : (params.timestamp || null);
+    return rpc('getArchive', {before:before}).then(function (data) {
+      if (gen !== generation) return null;
+      if (!data || !data.points || !data.points.length) {
+        return null;
+      }
+      var gaps = new Set(data.breaks || []);
+      var prefix = data.points.map(function (p) {
+        var monthly = !!data.monthlySource && data.monthlyThrough != null && p.timestamp <= data.monthlyThrough;
+        var earlier = !!data.earlierSource && data.earlierThrough != null && p.timestamp <= data.earlierThrough;
+        var bar = {timestamp:p.timestamp, close:p.close, monthlyAverage:monthly,
+          archiveSource:monthly ? data.monthlySource : earlier ? data.earlierSource : data.source,
+          snapshot:p.open == null, breakBefore:gaps.has(p.timestamp)};
+        bar.open = bar.snapshot ? p.close : p.open;
+        bar.high = bar.snapshot ? p.close : p.high;
+        bar.low = bar.snapshot ? p.close : p.low;
+        if (p.samples) bar.samples = /w$/.test(p.samples) ? p.samples : p.samples + 'd';
+        return bar;
+      });
+      if (before && prefix[prefix.length - 1].timestamp >= before) throw new Error('Overlapping archive');
+      archiveOnly = before == null;
+      if (archiveOnly && archiveTitle) {
+        marketTitle = archiveTitle;
+        chart.setStyles({candle:{tooltip:{title:{template:marketTitle}}}});
+      }
+      archiveInfo = {start:data.start, through:data.through, venueStart:before, stale:data.stale || false,
+        earlierSource:data.earlierSource || null, earlierThrough:data.earlierThrough == null ? null : data.earlierThrough,
+        monthlyThrough:data.monthlyThrough == null ? null : data.monthlyThrough, partial:!!data.partial,
+        release:data.release || null, venueFailure:failure ? failure.failureKind : null,
+        venueRetryAt:failure && failure.retryable && failure.retryAfterMs > 0 &&
+          (failure.failureKind === 'RATE_LIMITED' || failure.failureKind === 'DEFERRED') ?
+          Date.now() + failure.retryAfterMs : null};
+      return {bars:prefix.concat(page.bars), hasMoreOlder:false};
+    })['catch'](function (err) {
+      if (gen === generation) {
+        archiveFailed = true;
+        note('warn', 'Earlier history unavailable: ' + err.message);
+      }
+      return null;
+    });
+  }
+
+  function deliverPage(params, gen, res) {
+    if (gen !== generation) return;
+    pageBusy = false; pageFailed = false;
+    olderAvailable = !!(res && res.hasMoreOlder && res.bars && res.bars.length);
+    earlierEnd = (res && res.earlierEnd) || null;
+    params.callback((res && res.bars) || [], {forward:olderAvailable, backward:false});
+    archiveChanged();
+    reportHistory();
+    if (seek) requestAnimationFrame(function () { if (gen === generation) goEarlier(); });
+    if (params.type === 'init') {
+      notice('dataState', {ready:true});
+      if (res && res.bars && res.bars.length) barsDelivered(gen);
+    }
+    // Thin listings need a boundary check even if they already fill the viewport.
+    // Limit automatic paging. Long venue histories page normally on a drag / Go to start.
+    if (extendHistory && olderAvailable && !pageBusy && !seek && (archiveNext ||
+        (probeBudget > 0 &&
+         res.bars.length < (params.type === 'init' ? INIT_LIMIT : PAGE_LIMIT)))) {
+      probeBudget--;
+      var first = chart.getDataList()[0];
+      requestAnimationFrame(function () {
+        if (gen !== generation || pageBusy || seek || !olderAvailable || chart.getDataList()[0] !== first) return;
+        var store = chart.getChartStore();
+        if (typeof store._processDataLoad === 'function') store._processDataLoad('forward');
+      });
+    }
+  }
+
   /* One attempt of a getBars round.
      - 'init'      : retried with backoff, because klinecharts clears _dataList on an empty init
                      reply and nothing else would ever ask again.
@@ -403,8 +632,22 @@
                      That is loop-safe — _addData skips _adjustVisibleRange for an empty array.
      Every path ends in exactly one params.callback(), or the store stays _loading forever. */
   function requestBars(params, gen, attempt) {
+    // Native owns the blocked interval and its deadline. A temporary daily view must
+    // neither request 1D from the venue nor race that interval when the wait ends.
+    if (archivePreview && params.type === 'init') {
+      return extendPage(params, gen, {bars:[]}).then(function (page) {
+        if (page) deliverPage(params, gen, page);
+        else failed({message:'Daily archive unavailable', failureKind:'TRANSIENT', retryable:false});
+      });
+    }
     if (params.type === 'forward') {
       pageBusy = true; pageFailed = false; reportHistory();
+      if (archiveNext) {
+        archiveNext = false;
+        var empty = {bars:[], hasMoreOlder:false};
+        extendPage(params, gen, empty).then(function (page) { deliverPage(params, gen, page || empty); });
+        return;
+      }
     }
     rpc('getBars', {
       exchange:  params.symbol.exchange,
@@ -417,37 +660,46 @@
       limit:     params.type === 'init' ? INIT_LIMIT : PAGE_LIMIT
     }).then(function (res) {
       if (gen !== generation) { return; }        // stale: symbol/period changed mid-flight
-      pageBusy = false; pageFailed = false;
-      olderAvailable = !!(res && res.hasMoreOlder && res.bars && res.bars.length);
-      earlierEnd = (res && res.earlierEnd) || null;
-      params.callback((res && res.bars) || [], {
-        forward:  olderAvailable,
-        backward: false                          // we never page forward past "now"
-      });
-      reportHistory();
-      if (seek) requestAnimationFrame(function () { if (gen === generation) goEarlier(); });
-      if (params.type === 'init') {
-        notice('dataState', { ready: true });
+      if (extendHistory && res && !res.hasMoreOlder && !res.earlierEnd) {
+        if (params.type === 'init' && res.bars.length) {
+          // Show and subscribe to the live market first, even when the file host is slow.
+          archiveNext = true;
+          deliverPage(params, gen, {bars:res.bars, hasMoreOlder:true});
+          return;
+        }
+        return extendPage(params, gen, res).then(function (extended) {
+          deliverPage(params, gen, extended || res);
+        });
       }
-      // Restore saved drawings only onto real bars: on an empty chart a moved point would lose its
-      // timestamp, and the next drawingsChanged would overwrite the saved set with that.
-      if (params.type === 'init' && res && res.bars && res.bars.length > 0) { barsDelivered(gen); }
-    })['catch'](function (err) {
+      deliverPage(params, gen, res);
+    }, function (err) {
+      if (gen !== generation) return;
+      if (extendHistory && attempt === 0 &&
+          ['MARKET_PAUSED','TRANSIENT','RATE_LIMITED','DEFERRED'].indexOf(err.failureKind) >= 0) {
+        return extendPage(params, gen, {bars:[]}, err).then(function (page) {
+          if (page) deliverPage(params, gen, page);
+          else failed(err);
+        });
+      }
+      failed(err);
+    });
+    function failed(err) {
       if (gen !== generation) { return; }
       note('warn', 'getBars ' + params.type + ' try ' + (attempt + 1) + ': ' + err.message);
+      var wait = params.type === 'init' && err.retryable && attempt < INIT_RETRY_DELAYS.length ?
+        Math.max(INIT_RETRY_DELAYS[attempt], err.retryAfterMs || 0) : null;
       if (params.type === 'init') {
-        // Surface a rate limit/network failure immediately, even when its retryAfterMs is long.
-        // The scheduled retry below remains active; a later success sends dataState ready.
+        // Distinguish the scheduled retry from a provider deadline after the last attempt.
         notice('dataState', {
           ready: false,
           error: String(err.message || 'Chart data is unavailable.'),
           failureKind: err.failureKind || 'TRANSIENT',
           retryable: !!err.retryable,
-          retryAfterMs: err.retryAfterMs || 0
+          retryAfterMs: err.retryAfterMs || 0,
+          automaticRetryInMs: wait
         });
       }
-      if (params.type === 'init' && err.retryable && attempt < INIT_RETRY_DELAYS.length) {
-        var wait = Math.max(INIT_RETRY_DELAYS[attempt], err.retryAfterMs || 0);
+      if (wait !== null) {
         setTimeout(function () {
           if (gen !== generation) { return; }    // a newer swap owns the store now
           requestBars(params, gen, attempt + 1);
@@ -462,7 +714,7 @@
         params.callback([], { forward: olderAvailable, backward: false });
         reportHistory();
       }
-    });
+    }
   }
 
   var dataLoader = {
@@ -503,7 +755,7 @@
     },
 
     subscribeBar: function (params) {
-      if (loaderMuted || indexPoints || datedWindow) { return; }
+      if (loaderMuted || indexPoints || datedWindow || archiveOnly) { return; }
       sub = { gen: generation, callback: params.callback };
       rpc('subscribeBar', {
         exchange: params.symbol.exchange,
@@ -620,6 +872,34 @@
     return { name: title, calcParamsText: '', legends: legends, features: [] };
   }
 
+  // Run the vendor formula independently for each source and skip bars without its inputs.
+  function archiveIndicatorCalc(calc, name) {
+    var needsVolume = name === 'VOL' || name === 'OBV';
+    var needsRange = ['SAR', 'KDJ', 'CCI', 'DMI'].indexOf(name) >= 0;
+    function usable(bar) {
+      if (needsVolume) { return !bar.archiveSource && num(bar.volume); }
+      return !needsRange || !bar.snapshot;
+    }
+    return function (bars, indicator) {
+      if (!bars.length || !bars[0].archiveSource) { return calc(bars, indicator); }
+      var result = [];
+      for (var start = 0; start < bars.length;) {
+        var first = bars[start];
+        if (!usable(first)) {
+          result[start++] = {};
+          continue;
+        }
+        var end = start + 1;
+        while (end < bars.length && bars[end].archiveSource === first.archiveSource &&
+               !bars[end].breakBefore && usable(bars[end])) { end++; }
+        var values = calc(bars.slice(start, end), indicator);
+        for (var i = 0; i < values.length; i++) { result[start + i] = values[i]; }
+        start = end;
+      }
+      return result;
+    };
+  }
+
   // spec item: { name:'MA', calcParams:[5,10,30], pane:'main'|'sub', height?:number }
   function applyIndicators(spec) {
     if (chart === null) { return; }
@@ -650,6 +930,10 @@
           draw: indexPoints ? drawShortSeries : null,
           createTooltipDataSource: indexPoints ? indexLegend : ((s.pane === 'main') ? undefined : greyLegend)
         }, s.pane === 'main');  // stack on the price pane; replacing it loses earlier selections
+        var created = chart.getIndicators({ id: id })[0];
+        if (created && !indexPoints) {
+          chart.overrideIndicator({ id: id, calc: archiveIndicatorCalc(created.calc, s.name) });
+        }
         if (s.name === 'SAR') {
           // A monthly bar can be 40 px wide. Keep SAR dots from covering its whole body.
           var sar = chart.getIndicators({id:id})[0];
@@ -884,6 +1168,9 @@
   function legendBottom(width) {
     var h = 6 + (6 + 11 + 2) + (2 + 10 + 2);
     if (chart === null) { return h; }
+    // On narrow plots OHLC can fill the first row. The archive source wraps below it
+    // both on an offline chart and when inspecting an older bar with the crosshair.
+    if (archiveActive && width < 420) { h += 2 + 10 + 2; }
     var overlays = chart.getIndicators({ paneId: CANDLE_PANE }) || [];
     if (indexPoints && overlays.length >= 3 && (plotArea() || {}).height < 210) return h + 17;
     overlays.forEach(function (ind) {
@@ -947,7 +1234,8 @@
         if (chart.getStyles().candle.priceMark.high.show !== showHigh) {
           chart.setStyles({ candle: { priceMark: { high: { show: showHigh } } } });
         }
-        var bottom = Math.min(20, h * 0.11), free = Math.max(1, h - top - bottom);
+        var bottom = archiveActive && h >= 240 ? 38 : Math.min(20, h * 0.11);
+        var free = Math.max(1, h - top - bottom);
         var pad = { top: Math.ceil(h * top / free), bottom: Math.ceil(h * bottom / free) };
         var axis = chart.getYAxes({paneId: CANDLE_PANE})[0];
         if (axis && (axis.gap.top !== pad.top || axis.gap.bottom !== pad.bottom)) {
@@ -1314,9 +1602,31 @@
     };
   }
 
+  // With no crosshair the library uses the last row, even when it is offscreen.
+  // Keep the title/source visible and show values for the touched reading only.
+  function historicalLegend(row) {
+    return row.next ? candleLegend() : [];
+  }
+
   function emitState() {
     dr.stateTimer = null;
     if (chart === null) { return; }
+    // A latest-value tag clamped to an earlier chart's edge can cover the legend
+    // and imply a price that never occurred in that historical window.
+    if (archiveActive) {
+      updateArchiveMarks();
+    } else if (indexPoints && chart.getDataList().length) {
+      var showLast = chart.getVisibleRange().to >= chart.getDataList().length;
+      if (chart.getStyles().candle.priceMark.last.show !== showLast) {
+        chart.setStyles({
+          candle: {
+            priceMark: { last: { show: showLast } },
+            tooltip: { legend: { template: showLast ? candleLegend() : historicalLegend } }
+          },
+          indicator: { tooltip: { showRule: showLast ? 'always' : 'follow_cross' } }
+        });
+      }
+    }
     var state = stateNow();
     var json = JSON.stringify(state);
     if (json === dr.lastState) { return; }
@@ -1818,6 +2128,7 @@
         }
       }
     });
+    installArchiveRenderer();
     chart.overrideXAxis({ name: 'tg_time' });
     chart.setDataLoader(dataLoader);
     // The WebView can resize before Compose delivers onSizeChanged. The engine's
@@ -1862,7 +2173,7 @@
      * label = Timeframe.label ('1m' … '1M'). KLineChart's own `{period}` placeholder renders
      *         {span:1,type:'minute'} as a bare "1" (F4-4), so the title template gets our label.
      */
-    setMarket: function (sym, p, label, hostGeneration, targetGeneration, samples, windowPage) {
+    setMarket: function (sym, p, label, hostGeneration, targetGeneration, samples, windowPage, extend, preview) {
       if (chart === null) { return false; }
       if ((sym.exchange === 'indices') !== Array.isArray(samples)) { return false; }
       if (windowPage && (samples || !Array.isArray(windowPage.bars) || !windowPage.bars.length)) return false;
@@ -1871,18 +2182,26 @@
       nativeHostGeneration = Number(hostGeneration) || 0;
       nativeTargetGeneration = Number(targetGeneration) || 0;
       generation++;
-      var wasUtc = !!(indexPoints || datedWindow);
+      var wasUtc = !!(indexPoints || datedWindow || extendHistory);
+      var hadHistory = extendHistory;
+      var wasPreview = archivePreview;
+      clearArchive();
+      extendHistory = !!extend && !samples && !windowPage;
+      archivePreview = !!preview && extendHistory && p.unit === 'day' && p.span === 1;
+      archiveInfo = null; archiveFailed = false; archiveOnly = false; archiveNext = false;
+      probeBudget = extendHistory ? 2 : 0;
       datedWindow = windowPage || null; earlierEnd = null;
       seek = 0; pageBusy = false; olderAvailable = false; pageFailed = false;
       lastAutomatic = null;
       var oldSymbol = chart.getSymbol(), oldPeriod = chart.getPeriod();
-      clearSeriesOnSwap = !oldSymbol || !oldPeriod ||
+      // Hiding a local archive must also clear its bars while the exchange is offline.
+      clearSeriesOnSwap = wasPreview !== archivePreview || hadHistory !== extendHistory || !oldSymbol || !oldPeriod ||
         oldSymbol.exchange !== sym.exchange || oldSymbol.ticker !== sym.ticker ||
         oldSymbol.instId !== sym.instId || oldPeriod.span !== p.span || oldPeriod.type !== p.unit;
       var wasIndex = !!indexPoints;
       indexPoints = samples || null;
       indexFit = null;
-      dailyIndex = !!indexPoints && p.unit === 'day';
+      dailyIndex = !!indexPoints && indexPoints[0].open == null;
       if (wasIndex || indexPoints) {
         // Old panes must not run even briefly over a series with different inputs.
         applyIndicators([]);
@@ -1890,14 +2209,15 @@
         if (!wasIndex) { tradingBarSpace = chart.getBarSpace().bar; }
         candleType = dailyIndex ? 'area' : 'candle_solid';
       }
-      var utc = !!(indexPoints || datedWindow);
+      var utc = !!(indexPoints || datedWindow || extendHistory);
       if (wasUtc !== utc) chart.setTimezone(utc ? 'UTC' : '');
       marketTitle = (sym.displayLabel || '{ticker}') + ' · ' + (label || '{period}') + (utc ? ' · UTC' : '');
+      archiveTitle = sym.archiveLabel && extendHistory ? sym.archiveLabel + ' · ' + label + ' · UTC' : null;
       chart.setStyles({ candle: { type: candleType, priceMark: {
-        last: { compareRule: dailyIndex ? 'previous_close' : 'current_open' }
+        last: { show: true, compareRule: dailyIndex ? 'previous_close' : 'current_open' }
       }, tooltip: {
         title: { template: marketTitle }, legend: { template: candleLegend() }
-      } } });
+      } }, indicator: { tooltip: { showRule: 'always' } } });
       loaderMuted = true;
       try {
         chart.setPeriod({ span: p.span, type: p.unit });  // clears only when the target differs

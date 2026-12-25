@@ -1,6 +1,7 @@
 package com.neatcode.tabgreater.ui.watchlist
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -95,6 +96,7 @@ class ReorderState internal constructor(
     private val onMove: (from: Int, to: Int) -> Unit,
     private val onDragEnd: () -> Unit,
     private val onLongPress: (itemId: Long) -> Unit,
+    private val onDragCancel: () -> Unit = {},
 ) {
     /** Id of the tile under the finger; `null` when nothing is being dragged. */
     var draggingItemId: Long? by mutableStateOf(null)
@@ -217,6 +219,28 @@ class ReorderState internal constructor(
         reportedMove = false
         if (!wasDragging) return
         if (wasDrag) onDragEnd() else onLongPress(itemId)
+    }
+
+    /**
+     * Cancelled gesture (system interruption, palm rejection, disabled mid-drag): settle the tile
+     * visually without entering selection mode or committing an incomplete reorder.
+     */
+    internal fun onDragCancel(itemId: Long) {
+        val wasDragging = draggingItemId != null
+        val hadMoved = reportedMove
+        if (wasDragging) {
+            settleStartScale = scaleFor(itemId)
+            settlingItemId = itemId
+            settleStartOffset = Offset(startOffset.x.toFloat(), startOffset.y.toFloat()) + dragOffset
+            settleStartNanos = null
+            settleProgress = 0f
+        }
+        draggingItemId = null
+        dragOffset = Offset.Zero
+        exceededSlop = false
+        reportedMove = false
+        longPressActive = false
+        if (wasDragging && hadMoved) onDragCancel()
     }
 
     /**
@@ -403,11 +427,13 @@ fun rememberReorderState(
     onMove: (from: Int, to: Int) -> Unit,
     onDragEnd: () -> Unit,
     onLongPress: (itemId: Long) -> Unit,
+    onDragCancel: () -> Unit = {},
 ): ReorderState {
     val haptics = LocalHapticFeedback.current
     val currentOnMove by rememberUpdatedState(onMove)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentOnLongPress by rememberUpdatedState(onLongPress)
+    val currentOnDragCancel by rememberUpdatedState(onDragCancel)
     val state = remember(gridState, haptics) {
         ReorderState(
             gridState = gridState,
@@ -415,6 +441,7 @@ fun rememberReorderState(
             onMove = { from, to -> currentOnMove(from, to) },
             onDragEnd = { currentOnDragEnd() },
             onLongPress = { currentOnLongPress(it) },
+            onDragCancel = { currentOnDragCancel() },
         )
     }
 
@@ -458,8 +485,12 @@ fun rememberReorderState(
  * back with an animation when it is dropped.
  */
 @Composable
-fun Modifier.reorderable(state: ReorderState, itemId: Long, enabled: Boolean = true): Modifier {
-    val dragging = state.draggingItemId == itemId
+fun Modifier.reorderable(
+    state: ReorderState,
+    itemId: Long,
+    enabled: Boolean = true,
+    onClick: (() -> Unit)? = null,
+): Modifier {
     return this
         .zIndex(if (state.isRaised(itemId)) 1f else 0f)
         .graphicsLayer {
@@ -471,6 +502,10 @@ fun Modifier.reorderable(state: ReorderState, itemId: Long, enabled: Boolean = t
             shape = RoundedCornerShape(TGDimens.TILE_CORNER_DP.dp)
             shadowElevation = DRAG_ELEVATION_DP.dp.toPx() * state.shadowFor(itemId)
         }
+        // Keep clickable before pointerInput so the drag/long-press detector sees the release
+        // first on PointerEventPass.Main and consumes it cleanly (onDragEnd) instead of clickable
+        // consuming the up event and turning every stationary long-press into onDragCancel.
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
         .pointerInput(itemId, enabled) {
             if (!enabled) return@pointerInput
             // Clearing the long-press flag on every finger-down happens ~500 ms before the long
@@ -487,7 +522,7 @@ fun Modifier.reorderable(state: ReorderState, itemId: Long, enabled: Boolean = t
                 onDragStart = { state.onDragStart(itemId, viewConfiguration.touchSlop) },
                 onDrag = { _, delta -> state.onDrag(delta) },
                 onDragEnd = { state.onDragStop(itemId) },
-                onDragCancel = { state.onDragStop(itemId) },
+                onDragCancel = { state.onDragCancel(itemId) },
             )
         }
 }

@@ -27,6 +27,12 @@ interface WatchlistRepository {
     /** Creates the default "Main" watchlist if none exist; returns the id of the first watchlist. */
     suspend fun ensureDefault(): Long
 
+    /**
+     * Toggles [key] in the selected list, falling back to the first list or creating Main
+     * on first use. Returns false only when adding to a full list.
+     */
+    suspend fun toggleItem(selectedWatchlistId: Long?, key: MarketKey): Boolean
+
     /** Item count per watchlist id (for the Watchlist Manager's `45/100`); lists without items map to 0. */
     fun observeItemCounts(): Flow<Map<Long, Int>>
 

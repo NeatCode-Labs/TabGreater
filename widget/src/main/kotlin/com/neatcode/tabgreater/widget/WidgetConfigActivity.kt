@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -65,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
@@ -96,6 +98,7 @@ import com.neatcode.tabgreater.core.data.settings.AppSettings
 import com.neatcode.tabgreater.core.data.settings.ThemeMode
 import com.neatcode.tabgreater.core.live.LiveTickerLauncher
 import com.neatcode.tabgreater.core.live.MarketDataRepository
+import com.neatcode.tabgreater.core.live.PriceFreshness
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
@@ -106,8 +109,10 @@ import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.TGColors
 import com.neatcode.tabgreater.core.model.TGDimens
 import com.neatcode.tabgreater.core.model.TGLightColors
+import com.neatcode.tabgreater.core.model.TradFiGroup
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -194,10 +199,10 @@ class WidgetConfigActivity : ComponentActivity() {
      * like [GlanceWidgetRefresher]. Missing data stays blank until a real reading is available.
      */
     private suspend fun previewModel(key: MarketKey): WidgetRenderModel? {
-        // BingX uses an appearance-only preview, including for Android's task thumbnail.
-        if (key.exchange == ExchangeId.BINGX) return null
         val ticker = refresher.tickerFor(key) ?: return null
         val market = refresher.marketFor(key)
+        val priceState = marketData.currentState(key)
+        val closed = priceState?.freshness == PriceFreshness.MARKET_CLOSED
         return WidgetModelFactory.build(
             config = WidgetConfig(key),
             ticker = ticker,
@@ -205,25 +210,43 @@ class WidgetConfigActivity : ComponentActivity() {
             market = market,
             spark = refresher.sparkFor(key),
             now = System.currentTimeMillis(),
+            marketClosed = closed,
         )
     }
 
+    private var saving = false
+
     /**
-     * Stores the configuration and closes immediately; the process-wide scope then seeds the first
-     * price and candle window, so the widget does not sit on "—" until the next live tick.
+     * Persists the configuration before finishing so the launcher's `APPWIDGET_UPDATE` never races
+     * DataStore and the live service keeps the foreground-activity FGS start exemption; then seeds
+     * the first price and candle window in the background.
      */
     private fun save(appWidgetId: Int, config: WidgetConfig) {
+        if (saving) return
+        saving = true
         val context = applicationContext
-        appScope.launch {
-            configs.put(appWidgetId, config)
-            refresher.refreshOne(appWidgetId, includeSparklines = true)
-            LiveTickerLauncher.onWidgetsChanged(context)
-            runCatching { marketData.refresh(listOf(config.key)) }
-            runCatching { sparklines.refresh(listOf(config.key), SparkPeriod.HOURS_24) }
-            refresher.refreshOne(appWidgetId, includeSparklines = true)
+        appScope.launch(Dispatchers.Main.immediate) {
+            try {
+                configs.put(appWidgetId, config)
+                refresher.refreshOne(appWidgetId, includeSparklines = true)
+                LiveTickerLauncher.onWidgetsChanged(context)
+                if (!isFinishing && !isDestroyed) {
+                    setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
+                    finish()
+                }
+            } catch (e: CancellationException) {
+                saving = false
+                throw e
+            } catch (_: Exception) {
+                saving = false
+                return@launch
+            }
+            appScope.launch {
+                runCatching { marketData.refresh(listOf(config.key)) }
+                runCatching { sparklines.refresh(listOf(config.key), SparkPeriod.HOURS_24) }
+                refresher.refreshOne(appWidgetId, includeSparklines = true)
+            }
         }
-        setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
-        finish()
     }
 
 }
@@ -258,9 +281,10 @@ private fun WidgetConfigScreen(
     var seeded by rememberSaveable { mutableStateOf(false) }
     var instrumentKind by rememberSaveable { mutableStateOf<InstrumentKind?>(null) }
     var source by rememberSaveable { mutableStateOf<ExchangeId?>(null) }
+    var tradFi by rememberSaveable { mutableStateOf<TradFiGroup?>(null) }
     var searchActive by rememberSaveable { mutableStateOf(false) }
-    val filters = remember(instrumentKind, source) {
-        WidgetSearchFilters(instrumentKind, source)
+    val filters = remember(instrumentKind, source, tradFi) {
+        WidgetSearchFilters(instrumentKind, source, tradFi)
     }
     var searchText by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(ScopedResults()) }
@@ -290,7 +314,13 @@ private fun WidgetConfigScreen(
             seeded = true
         }
         // The cached catalogue's ranking first, the refreshed one after, as "+ Add pair" does.
-        refreshCatalogue()
+        try {
+            refreshCatalogue()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Cached catalogue remains usable offline or when a venue fails.
+        }
         loading = false
     }
 
@@ -536,8 +566,10 @@ private fun WidgetConfigScreen(
         WidgetMarketFilterRow(
             kind = instrumentKind,
             source = source,
+            tradFi = tradFi,
             onKindSelected = { instrumentKind = it },
             onSourceSelected = { source = it },
+            onTradFiSelected = { tradFi = it },
         )
 
         val current = results.filters == filters && searchText == query.trim()
@@ -554,7 +586,6 @@ private fun WidgetConfigScreen(
             if (showAppearance) {
                 AppearancePane(
                     daily = MarketIndex.from(selected) != null,
-                    bingx = selected.exchange == ExchangeId.BINGX,
                     backgroundArgb = background,
                     onBackgroundChange = { background = it },
                     alpha = alpha,
@@ -578,6 +609,7 @@ private fun WidgetConfigScreen(
                         searchActive = false
                         instrumentKind = null
                         source = null
+                        tradFi = null
                     },
                 )
             }
@@ -616,8 +648,7 @@ private fun WidgetPreview(
     modifier: Modifier = Modifier,
 ) {
     val blended = WidgetConfig.blend(backgroundArgb, alpha)
-    val bingx = key?.exchange == ExchangeId.BINGX
-    val live = data?.takeIf { !bingx && it.hasData && it.marketKey == key }?.copy(showSparkline = showSparkline)
+    val live = data?.takeIf { it.hasData && it.marketKey == key }?.copy(showSparkline = showSparkline)
     val scheme = WidgetPalette.of(blended)
     val resources = LocalResources.current
     val sample = PreviewData(
@@ -639,7 +670,6 @@ private fun WidgetPreview(
     )
     Column(modifier) {
         val title = when {
-            bingx -> R.string.widget_config_bingx_preview
             live == null -> R.string.widget_config_preview_missing
             showSparkline && !sample.showSparkline -> R.string.widget_config_preview_history
             else -> R.string.widget_config_preview
@@ -737,11 +767,13 @@ private fun PreviewWidget(
         hasBadge = data.monogram != null,
         hasSparkline = data.showSparkline,
     )
+    val checkerDark = TW.CheckerDark
+    val checkerLight = TW.CheckerLight
     Box(
         modifier = modifier
             .height(slotHeightDp.dp)
             .clip(RoundedCornerShape(TGDimens.WIDGET_CORNER_DP.dp))
-            .checkerboard()
+            .checkerboard(checkerDark, checkerLight)
             .background(data.fill)
             .padding(horizontal = padH.dp, vertical = padV.dp),
     ) {
@@ -820,7 +852,7 @@ private fun PreviewSparkline(values: FloatArray, tint: Color, modifier: Modifier
 }
 
 /** Two-tone grid behind the preview, so a transparent background reads as transparent. */
-private fun Modifier.checkerboard(): Modifier = drawBehind {
+private fun Modifier.checkerboard(dark: Color, light: Color): Modifier = drawBehind {
     val cell = 10.dp.toPx()
     var y = 0f
     var row = 0
@@ -829,7 +861,7 @@ private fun Modifier.checkerboard(): Modifier = drawBehind {
         var col = 0
         while (x < size.width) {
             drawRect(
-                color = if ((row + col) % 2 == 0) CHECKER_DARK else CHECKER_LIGHT,
+                color = if ((row + col) % 2 == 0) dark else light,
                 topLeft = Offset(x, y),
                 size = Size(minOf(cell, size.width - x), minOf(cell, size.height - y)),
             )
@@ -879,30 +911,42 @@ private fun SearchField(
 
 /**
  * Quick-add chips under the search field: the top coins by market cap against USDT, the same row
- * the app's "+ Add pair" screen offers. Tapping one *types* the pair instead of picking a market,
- * so [ResultsPane] then lists it on every exchange and the user chooses which one this widget
- * follows — a widget is one pair on one exchange, and the chip cannot know which.
- *
- * The ranking comes from CoinGecko; its credit lives on the About screen, in the README and in
- * NOTICE rather than in a 36 dp row.
- *
+ * the app's "+ Add pair" screen offers, accompanied by a clickable CoinGecko attribution.
  */
 @Composable
 private fun PopularPairsRow(pairs: List<String>, onPairClick: (String) -> Unit, modifier: Modifier = Modifier) {
     if (pairs.isEmpty()) return
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(TGDimens.CHIP_ROW_DP.dp)
-            .horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        pairs.forEachIndexed { index, pair ->
-            if (index > 0) Spacer(Modifier.width(8.dp))
-            PopularPairChip(pair = pair, onClick = { onPairClick(pair) })
+    val uriHandler = LocalUriHandler.current
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = TGDimens.CHIP_ROW_DP.dp)
+                .horizontalScroll(rememberScrollState())
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            pairs.forEachIndexed { index, pair ->
+                if (index > 0) Spacer(Modifier.width(8.dp))
+                PopularPairChip(pair = pair, onClick = { onPairClick(pair) })
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = stringResource(R.string.widget_powered_by_coingecko),
+                style = TWType.subtitle.copy(fontSize = 11.sp, lineHeight = 13.sp, color = TW.Accent),
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(ChipShape)
+                    .clickable(role = Role.Button) {
+                        runCatching { uriHandler.openUri(COINGECKO_URL) }
+                    }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
         }
     }
 }
+
+private const val COINGECKO_URL = "https://www.coingecko.com"
 
 /** A chip says its pair, but not what tapping it does, so it carries the action as its name (F5-4). */
 @Composable
@@ -910,13 +954,13 @@ private fun PopularPairChip(pair: String, onClick: () -> Unit) {
     val label = stringResource(R.string.widget_config_popular_chip, pair)
     Row(
         modifier = Modifier
-            .height(TGDimens.CHIP_H_DP.dp)
+            .heightIn(min = TGDimens.CHIP_H_DP.dp)
             .clip(ChipShape)
             .background(TW.ChipFill)
             .border(1.dp, TW.Outline, ChipShape)
             .semantics { contentDescription = label }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text = pair, style = TWType.subtitle, maxLines = 1)
@@ -927,8 +971,10 @@ private fun PopularPairChip(pair: String, onClick: () -> Unit) {
 private fun WidgetMarketFilterRow(
     kind: InstrumentKind?,
     source: ExchangeId?,
+    tradFi: TradFiGroup?,
     onKindSelected: (InstrumentKind?) -> Unit,
     onSourceSelected: (ExchangeId?) -> Unit,
+    onTradFiSelected: (TradFiGroup?) -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -961,6 +1007,16 @@ private fun WidgetMarketFilterRow(
                 ExchangeId.entries.map { it to it.displayName },
             selected = source,
             onSelected = onSourceSelected,
+        )
+        val tradFiLabel = tradFi?.label ?: stringResource(R.string.widget_tradfi_all)
+        WidgetFilterMenu(
+            label = tradFiLabel,
+            description = stringResource(R.string.widget_filter_tradfi, tradFiLabel),
+            hint = stringResource(R.string.widget_filter_hint),
+            options = listOf(null to stringResource(R.string.widget_markets_all)) +
+                TradFiGroup.entries.map { it to it.label },
+            selected = tradFi,
+            onSelected = onTradFiSelected,
         )
     }
 }
@@ -1085,7 +1141,7 @@ private fun ResultsPane(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = market.exchange.displayName.uppercase(),
+                        text = market.exchange.displayName.uppercase(Locale.ROOT),
                         style = TWType.exchange,
                         maxLines = 1,
                     )
@@ -1149,7 +1205,6 @@ private fun ResultsPane(
 @Composable
 private fun AppearancePane(
     daily: Boolean,
-    bingx: Boolean,
     backgroundArgb: Long,
     onBackgroundChange: (Long) -> Unit,
     alpha: Float,
@@ -1216,11 +1271,7 @@ private fun AppearancePane(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.widget_config_sparkline), style = TWType.row)
-                val note = when {
-                    bingx -> R.string.widget_config_bingx_sparkline_note
-                    daily -> R.string.widget_config_daily_note
-                    else -> R.string.widget_config_sparkline_note
-                }
+                val note = if (daily) R.string.widget_config_daily_note else R.string.widget_config_sparkline_note
                 Text(stringResource(note), style = TWType.subtitle)
             }
             Switch(
@@ -1318,6 +1369,3 @@ private fun previewPrice(sp: Float, color: Color) =
 
 private fun previewChange(sp: Float, color: Color) =
     WidgetPreviewType.change.copy(fontSize = sp.sp, lineHeight = (sp * LINE_FACTOR).sp, color = color)
-
-private val CHECKER_DARK = Color(0xFF1A1B1B)
-private val CHECKER_LIGHT = Color(0xFF242525)

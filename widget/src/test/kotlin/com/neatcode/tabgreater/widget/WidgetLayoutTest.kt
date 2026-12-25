@@ -336,6 +336,20 @@ class WidgetLayoutTest {
     }
 
     @Test
+    fun `a tall narrow widget reserves space for the refresh button beside the header`() {
+        val slotW = 153f
+        val slotH = 195f
+        val pairName = "1000CHEEMS/USDT"
+        val innerW = slotW - 2 * horizontalPaddingDp(slotH)
+        val p = plan(slotW, slotH, pairName = pairName)
+        assertTrue(p.showMeta)
+        assertTrue(
+            "header (${headerNeed(p, pairName)}) + reserve ($REFRESH_RESERVE_DP) must fit innerW ($innerW)",
+            headerNeed(p, pairName) + REFRESH_RESERVE_DP <= innerW + 0.1f,
+        )
+    }
+
+    @Test
     fun `a widget too short for a chart drops the band instead of the price`() {
         val p = plan(153f, 44f)
         assertFalse(p.hasBand)

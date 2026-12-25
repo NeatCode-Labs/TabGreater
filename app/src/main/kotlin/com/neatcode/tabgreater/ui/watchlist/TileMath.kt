@@ -35,12 +35,13 @@ internal fun tileNumbers(
     ticker: Ticker?,
     spark: Sparkline?,
     chartPeriod: SparkPeriod = period,
+    priceOverride: Double? = null,
 ): TileNumbers {
-    val price = ticker?.last ?: spark?.lastClose
+    val price = priceOverride ?: ticker?.last ?: spark?.lastClose
     if (spark != null && (chartPeriod != period || spark.history != com.neatcode.tabgreater.core.data.repo.HistoryState.VERIFIED)) {
-        return tileNumbers(period, ticker, null).copy(price = price)
+        return tileNumbers(period, ticker, null, priceOverride = priceOverride).copy(price = price)
     }
-    val changePct = changePct(period, ticker, spark)
+    val changePct = changePct(period, ticker, spark, priceOverride)
     val daily = period == SparkPeriod.HOURS_24
     return TileNumbers(
         price = price,
@@ -69,9 +70,14 @@ internal fun absChangeText(absChange: Double?, changePct: Double?, precision: In
  * 24 h uses the exchange's own statistic (falling back to the open price, then to the window);
  * every other period is measured across the sparkline window itself.
  */
-internal fun changePct(period: SparkPeriod, ticker: Ticker?, spark: Sparkline?): Double? =
+internal fun changePct(
+    period: SparkPeriod,
+    ticker: Ticker?,
+    spark: Sparkline?,
+    priceOverride: Double? = null,
+): Double? =
     if (period == SparkPeriod.HOURS_24) {
-        ticker?.changePct24h ?: openChange(ticker) ?: windowChange(spark)
+        ticker?.changePct24h ?: openChange(ticker, priceOverride) ?: windowChange(spark)
     } else {
         windowChange(spark)
     }
@@ -100,10 +106,11 @@ private fun absChange(daily: Boolean, price: Double?, ticker: Ticker?, spark: Sp
     return last - first
 }
 
-private fun openChange(ticker: Ticker?): Double? {
+private fun openChange(ticker: Ticker?, priceOverride: Double? = null): Double? {
     val open = ticker?.open24h ?: return null
     if (open == 0.0) return null
-    return (ticker.last - open) / open * 100.0
+    val price = priceOverride ?: ticker.last
+    return (price - open) / open * 100.0
 }
 
 private fun windowChange(spark: Sparkline?): Double? {
@@ -144,6 +151,7 @@ internal fun Sparkline.withLast(price: Double?): Sparkline {
  */
 internal fun redrawsTile(shown: Ticker, next: Ticker): Boolean =
     shown.last != next.last ||
+        shown.indexPrice != next.indexPrice ||
         shown.changePct24h != next.changePct24h ||
         shown.open24h != next.open24h ||
         shown.high24h != next.high24h ||

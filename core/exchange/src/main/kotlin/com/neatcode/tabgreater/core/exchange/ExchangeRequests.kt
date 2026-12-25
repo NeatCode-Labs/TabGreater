@@ -43,26 +43,38 @@ fun parseRetryAfter(value: String?, nowEpochMs: Long): Long? {
     }.getOrNull()
 }
 
-data class ExchangeResponse(val code: Int, val body: String)
+data class ExchangeResponse(
+    val code: Int, val body: String, internal val retryAfter: String? = null,
+    internal val remaining: Long? = null, internal val expiresInMs: Long? = null,
+)
 
 /** Shared by every REST path using the application's client, including adapter polling and chart RPCs. */
 object ExchangeRequests {
+    private const val MAX_BODY_BYTES = 16L * 1024L * 1024L
+    private const val MAX_REFUSED_REQUESTS = 512
+    private const val DEFAULT_RATE_LIMIT_MS = 60_000L
+
     private class Policy {
         val requests = SingleFlight<String, ExchangeResponse>()
         val blockedUntil = mutableMapOf<ExchangeId, Long>()
         val blockedKind = mutableMapOf<ExchangeId, ExchangeFailureKind>()
-        val refusedRequests = mutableMapOf<String, ExchangeFailureKind>()
+        val refusedRequests = object : LinkedHashMap<String, ExchangeFailureKind>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ExchangeFailureKind>): Boolean =
+                size > MAX_REFUSED_REQUESTS
+        }
     }
     private val policies = WeakHashMap<OkHttpClient, Policy>()
     private fun policy(client: OkHttpClient): Policy = synchronized(policies) { policies.getOrPut(client) { Policy() } }
     private fun now() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
 
-    fun recordRateLimit(client: OkHttpClient, exchange: ExchangeId, delayMs: Long = 900_000) {
+    fun recordRateLimit(client: OkHttpClient, exchange: ExchangeId, delayMs: Long = DEFAULT_RATE_LIMIT_MS) {
         val policy = policy(client)
         synchronized(policy) {
             val duration = delayMs.coerceIn(0, Long.MAX_VALUE / 2)
+            val candidate = now() + duration
+            val existing = policy.blockedUntil[exchange]
             policy.blockedKind[exchange] = ExchangeFailureKind.RATE_LIMITED
-            policy.blockedUntil[exchange] = maxOf(policy.blockedUntil[exchange] ?: 0, now() + duration)
+            policy.blockedUntil[exchange] = if (existing != null && existing - candidate > 0) existing else candidate
         }
     }
 
@@ -101,20 +113,24 @@ object ExchangeRequests {
                 throw ExchangeHttpException(exchange, if (kind == ExchangeFailureKind.FORBIDDEN) 403 else 451,
                     "This request was refused by the exchange; retry manually", kind)
             }
-            val remaining = synchronized(policy) { (policy.blockedUntil[exchange] ?: 0) - now() }
-            if (remaining > 0) {
-                val kind = synchronized(policy) { policy.blockedKind[exchange] } ?: ExchangeFailureKind.DEFERRED
+            val blocked = synchronized(policy) {
+                val until: Long? = policy.blockedUntil[exchange]
+                val remaining = if (until == null) 0L else until - now()
+                if (remaining > 0L) remaining to (policy.blockedKind[exchange] ?: ExchangeFailureKind.DEFERRED) else null
+            }
+            if (blocked != null) {
+                val (remaining, kind) = blocked
                 throw ExchangeHttpException(exchange, 429, "Refresh is temporarily paused by the exchange",
                     if (kind == ExchangeFailureKind.RATE_LIMITED) ExchangeFailureKind.DEFERRED else kind, remaining)
             }
             val bounded = client.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
             bounded.newCall(request).awaitResponse { response ->
-                val body = response.body.string()
+                val body = readBoundedBody(exchange, response)
                 if (!response.isSuccessful) {
                     val failure = errorFor(response, body)
                     if (failure is ExchangeHttpException && failure.kind == ExchangeFailureKind.RATE_LIMITED) {
-                        failure.retryAfterMs = parseRetryAfter(response.header("Retry-After"), System.currentTimeMillis()) ?: 900_000
-                        recordRateLimit(client, exchange, failure.retryAfterMs ?: 900_000)
+                        failure.retryAfterMs = parseRetryAfter(response.header("Retry-After"), System.currentTimeMillis()) ?: DEFAULT_RATE_LIMIT_MS
+                        recordRateLimit(client, exchange, failure.retryAfterMs ?: DEFAULT_RATE_LIMIT_MS)
                     } else if (failure.exchangeFailureKind() in setOf(ExchangeFailureKind.FORBIDDEN, ExchangeFailureKind.REGION_RESTRICTED)) {
                         synchronized(policy) {
                             // A regional refusal of one asset class must not disable the exchange's other markets.
@@ -123,9 +139,24 @@ object ExchangeRequests {
                     }
                     throw failure
                 }
-                ExchangeResponse(response.code, body)
+                ExchangeResponse(response.code, body, response.header("Retry-After"),
+                    response.header("X-RateLimit-Requests-Remain")?.toLongOrNull(),
+                    response.header("X-RateLimit-Requests-Expire")?.toLongOrNull())
             }
         }
+    }
+
+    private fun readBoundedBody(exchange: ExchangeId, response: Response): String {
+        val body = response.body
+        if (body.contentLength() > MAX_BODY_BYTES || body.source().request(MAX_BODY_BYTES + 1L)) {
+            throw ExchangeHttpException(
+                exchange,
+                response.code,
+                "Exchange response exceeded ${MAX_BODY_BYTES / (1024 * 1024)} MB limit",
+                ExchangeFailureKind.INVALID_RESPONSE,
+            )
+        }
+        return body.string()
     }
 }
 
@@ -139,7 +170,7 @@ internal suspend fun <T> Call.awaitResponse(decode: (Response) -> T): T = suspen
             try {
                 val result = response.use(decode)
                 if (continuation.isActive) continuation.resume(result)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 if (continuation.isActive) continuation.resumeWithException(e)
             }
         }

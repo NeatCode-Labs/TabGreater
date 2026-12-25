@@ -14,7 +14,7 @@ import org.junit.Test
  */
 class WidgetReconcileTest {
 
-    private val btc = WidgetConfig(MarketKey("kraken:BTC/EUR"))
+    private val btc = WidgetConfig(MarketKey("gate:BTC/EUR"))
     private val eth = WidgetConfig(MarketKey("binance:ETH/USDT"))
 
     @Test
@@ -53,6 +53,6 @@ class WidgetReconcileTest {
 
         val keys = reconcileConfigs(stored, bound = setOf(22, 33)).values.mapTo(LinkedHashSet()) { it.key }
 
-        assertEquals(setOf(MarketKey("binance:ETH/USDT"), MarketKey("kraken:BTC/EUR")), keys)
+        assertEquals(setOf(MarketKey("binance:ETH/USDT"), MarketKey("gate:BTC/EUR")), keys)
     }
 }

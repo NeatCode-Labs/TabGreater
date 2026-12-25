@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,6 +56,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -102,10 +104,15 @@ fun WatchlistManagerSheet(
 
     val listState = rememberLazyListState()
     val rows = remember { mutableStateListOf<WatchlistRow>() }
+    val currentWatchlists by rememberUpdatedState(state.watchlists)
     val reorderState = rememberReorderState(
         listState = listState,
         onMove = { from, to -> rows.add(to, rows.removeAt(from)) },
         onDrop = { viewModel.reorder(rows.map { it.id }) },
+        onCancel = {
+            rows.clear()
+            rows.addAll(currentWatchlists)
+        },
     )
 
     // While a drag is running the rows belong to the gesture, not to the database.
@@ -247,7 +254,7 @@ private fun ManagerHeader(count: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(HEADER_HEIGHT)
+            .heightIn(min = HEADER_HEIGHT)
             .padding(horizontal = SIDE_MARGIN),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -289,11 +296,11 @@ private fun NewWatchlistField(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(FIELD_HEIGHT)
+                .heightIn(min = FIELD_HEIGHT)
                 .clip(RoundedCornerShape(FIELD_CORNER))
                 .background(TG.ChipFill)
                 .border(1.dp, TG.Outline, RoundedCornerShape(FIELD_CORNER))
-                .padding(start = FIELD_TEXT_INSET, end = FIELD_BUTTON_INSET),
+                .padding(start = FIELD_TEXT_INSET, end = FIELD_BUTTON_INSET, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             NewWatchlistInput(
@@ -394,10 +401,10 @@ private fun WatchlistManagerRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(ROW_HEIGHT)
+                .heightIn(min = ROW_HEIGHT)
                 .background(TG.NavSurface)
                 .clickable(onClick = onClick)
-                .padding(start = HANDLE_START_MARGIN, end = MENU_END_MARGIN),
+                .padding(start = HANDLE_START_MARGIN, end = MENU_END_MARGIN, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(

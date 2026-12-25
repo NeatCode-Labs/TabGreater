@@ -90,7 +90,7 @@ async function fixture(browser, fragment = '') {
       postMessage(raw) {
         const message = JSON.parse(raw);
         requests.push(message);
-        if (message.id && message.action !== 'getBars') {
+        if (message.id && !['getBars', 'getArchive'].includes(message.action)) {
           queueMicrotask(() => Native.onmessage({ data: JSON.stringify({ id: message.id, result: {} }) }));
         }
       },
@@ -117,10 +117,10 @@ async function fixture(browser, fragment = '') {
       await paint(page);
       assert.equal((await this.data()).length, points.length);
     },
-    async swap(symbol, period = HOUR) {
-      await page.evaluate(({ symbol, period, generation }) => {
-        tg.setMarket(symbol, period, period.unit === 'day' ? '1D' : '1H', 1, generation);
-      }, { symbol, period, generation: ++generation });
+    async swap(symbol, period = HOUR, extend = false, preview = false) {
+      await page.evaluate(({ symbol, period, generation, extend, preview }) => {
+        tg.setMarket(symbol, period, period.unit === 'day' ? '1D' : '1H', 1, generation, null, null, extend, preview);
+      }, { symbol, period, generation: ++generation, extend, preview });
       return (await this.requests('getBars')).at(-1);
     },
     requests(action) { return page.evaluate(action => requests.filter(r => r.action === action), action); },
@@ -146,6 +146,190 @@ async function fixture(browser, fragment = '') {
 }
 
 const tests = [
+  ['one timeline keeps venue bars live and separates indicators, source and volume', async f => {
+    const first = Date.UTC(2026, 2, 1);
+    const venue = Array.from({length: 12}, (_,i) => ({
+      timestamp: first + i*86400000, open: 100, close: 101, high: 103, low: 99, volume: 5
+    }));
+    const points = Array.from({length: 65}, (_,i) => ({
+      timestamp: first - (65-i)*86400000, close: 80 + i/10
+    }));
+    const req = await f.swap(A, DAY, true);
+    await f.page.evaluate(() => tg.setIndicators([
+      {name:'MA',calcParams:[5],pane:'main'}, {name:'VOL',calcParams:[5],pane:'sub'}
+    ]));
+    await f.reply(req,{bars:venue,hasMoreOlder:false});
+    await paint(f.page);
+    const get = (await f.requests('getArchive')).at(-1);
+    assert.equal(get.payload.before,first);
+    assert.equal((await f.data()).length,venue.length);
+    await f.reply(get,{source:'Federal Reserve',through:points.at(-1).timestamp,points});
+    await paint(f.page);
+    const rows = await f.data();
+    assert.equal(rows.length,77);
+    assert.equal(rows[64].snapshot,true);
+    assert.equal(rows[64].archiveSource,'Federal Reserve');
+    assert.equal(rows[64].volume,undefined);
+    assert.deepEqual(rows.slice(65),venue);
+    assert.equal((await f.requests('getBars')).length,1);
+    const ma = await f.page.evaluate(() => testChart.getIndicators({id:'tg_MA'})[0].result);
+    near(ma[64].ma1,86.2,0.00001,'archived average');
+    assert.equal(ma[65].ma1,undefined);
+    assert.equal(ma[69].ma1,101);
+    await f.page.evaluate(b=>tg.onBar(b),{...venue.at(-1),close:102});
+    assert.equal((await f.data()).at(-1).close,102);
+    await f.page.evaluate(()=>{ tg.navigateHistory(true); tg.setCandleType('area'); });
+    await paint(f.page);
+    await f.page.evaluate(()=>tg.setCandleType('candle_solid'));
+    await f.load(B);
+    assert.equal((await f.data())[0].archiveSource,undefined);
+  }],
+  ['hiding local history clears the same market immediately even when the exchange stays offline', async f => {
+    await f.fail(await f.swap(A, DAY, true));
+    const points = indexSamples('day',100);
+    await f.reply((await f.requests('getArchive')).at(-1),
+      {source:'Nikkei 225',through:points.at(-1).timestamp,points});
+    await paint(f.page);
+    assert.equal((await f.data()).length,100);
+    const exchangeOnly = await f.swap(A, DAY, false);
+    assert.equal((await f.data()).length,0);
+    await f.fail(exchangeOnly, false);
+    await paint(f.page);
+    assert.equal((await f.data()).length,0);
+    assert.equal((await f.requests('getArchive')).length,1);
+  }],
+  ['metal monthly averages, daily OHLC and live prices stay in separate runs', async f => {
+    const req = await f.swap(A, {span:1,unit:'month'}, true);
+    const venue = indexSamples('month', 6);
+    const points = Array.from({length: 16}, (_,i) => ({
+      timestamp: Date.UTC(1960, i, 1), close: 32+i,
+      ...(i < 6 ? {} : {open: 31+i, high: 35+i, low: 30+i})
+    }));
+    await f.page.evaluate(() => tg.setIndicators([{name:'MA',calcParams:[5],pane:'main'}]));
+    await f.reply(req,{bars:venue,hasMoreOlder:false});
+    await paint(f.page);
+    await f.reply((await f.requests('getArchive')).at(-1), {
+      source:'Federal Reserve',monthlySource:'BIS',monthlyThrough:points[5].timestamp,
+      earlierSource:'ECB',earlierThrough:points[10].timestamp,
+      through:points.at(-1).timestamp,start:points[0].timestamp,breaks:[points[11].timestamp],partial:true,points
+    });
+    await paint(f.page);
+    const rows = await f.data();
+    assert.equal(rows[5].monthlyAverage,true);
+    assert.equal(rows[5].archiveSource,'BIS');
+    assert.equal(rows[5].snapshot,true);
+    assert.equal(rows[6].archiveSource,'ECB');
+    assert.equal(rows[10].archiveSource,'ECB');
+    assert.equal(rows[11].archiveSource,'Federal Reserve');
+    assert.equal(rows[6].snapshot,false);
+    assert.equal(rows[6].open,37);
+    assert.equal(rows[6].high,41);
+    assert.equal(rows[11].breakBefore,true);
+    assert.deepEqual(rows.slice(16),venue);
+    const state = (await f.requests('historyState')).at(-1).payload;
+    assert.equal(state.archivePartial,true);
+    assert.equal(state.monthlyThrough,points[5].timestamp);
+    assert.equal(state.earlierSource,'ECB');
+    assert.equal(state.earlierThrough,points[10].timestamp);
+    const ma = await f.page.evaluate(() => testChart.getIndicators({id:'tg_MA'})[0].result);
+    assert.equal(ma[5].ma1,35);
+    for (const i of [6,11,16]) assert.equal(ma[i].ma1,undefined);
+  }],
+  ['a narrow offline NIFTY chart leaves the high label below the wrapped source', async f => {
+    await f.page.setViewportSize({width:360,height:540});
+    await f.fail(await f.swap({...A, ticker:'xyz:NIFTY'}, DAY, true));
+    const points = indexSamples('day',100,22500).map(({timestamp}) =>
+      ({timestamp,open:22540,high:22753.20,low:22387.35,close:22720}));
+    await f.reply((await f.requests('getArchive')).at(-1),
+      {source:'NIFTY 50',through:points.at(-1).timestamp,points});
+    await paint(f.page);
+    await paint(f.page);
+    const high = await f.page.evaluate(() =>
+      testChart.getYAxes({paneId:'candle_pane'})[0].convertToPixel(22753.20));
+    // Title and two rows of legend use 53 px. Allow room for the high marker above the wick.
+    assert.ok(high >= 65, 'NIFTY high overlaps the second legend row at y=' + high);
+  }],
+  ['offline venue can show just a dated archive and a late reply cannot affect another target', async f => {
+    const req = await f.swap(A, DAY, true);
+    await f.fail(req);
+    const get = (await f.requests('getArchive')).at(-1);
+    assert.equal(get.payload.before,null);
+    const points = indexSamples('day',100);
+    const page = {source:'Federal Reserve',through:points.at(-1).timestamp,points};
+    await f.reply(get,page);
+    await paint(f.page);
+    assert.equal((await f.data()).length,100);
+    assert.equal((await f.requests('subscribeBar')).length,0);
+    assert.equal((await f.requests('historyState')).at(-1).payload.venueFailure,'TRANSIENT');
+    await f.fail(await f.swap(A, DAY, true));
+    const late = (await f.requests('getArchive')).at(-1);
+    await f.load(B);
+    const original = await f.data();
+    await f.reply(late,page);
+    assert.deepEqual(await f.data(),original);
+  }],
+  ['automatic daily preview reads only the archive and cancels the original hourly timer', async f => {
+    const req = await f.swap(A, HOUR);
+    await f.page.evaluate(id => Native.onmessage({data:JSON.stringify({id, error:'limit',
+      failureKind:'RATE_LIMITED',retryable:true,retryAfterMs:1200})}),req.id);
+    await f.swap({...A,archiveLabel:'DXY index archive'}, DAY, true, true);
+    const points = indexSamples('day',100);
+    await f.reply((await f.requests('getArchive')).at(-1),
+      {source:'Federal Reserve',through:points.at(-1).timestamp,points});
+    await paint(f.page);
+    assert.equal((await f.data()).at(-1).archiveSource,'Federal Reserve');
+    assert.equal(await f.page.evaluate(() => testChart.getStyles().candle.tooltip.title.template),
+      'DXY index archive · 1D · UTC');
+    await f.page.waitForTimeout(1400);
+    assert.equal((await f.requests('getBars')).length,1);
+    assert.equal((await f.requests('subscribeBar')).length,0);
+    await f.load(A);
+    assert.equal((await f.requests('getBars')).length,2);
+    assert.equal((await f.data()).at(-1).archiveSource,undefined);
+  }],
+  ['failed preview can retry the archive without a venue call or a stale reply', async f => {
+    await f.swap(A, DAY, true, true);
+    await f.fail((await f.requests('getArchive')).at(-1));
+    const error = (await f.requests('dataState')).at(-1).payload;
+    assert.equal(error.ready,false);
+    assert.equal(error.automaticRetryInMs,null);
+    await f.swap(A, DAY, true, true);
+    const late = (await f.requests('getArchive')).at(-1);
+    assert.equal((await f.requests('getBars')).length,0);
+    await f.load(B);
+    const original = await f.data();
+    await f.reply(late,{source:'Federal Reserve',points:indexSamples('day',70)});
+    assert.deepEqual(await f.data(),original);
+  }],
+  ['a rate limit keeps the archive visible and passes the venue deadline to the host', async f => {
+    const req = await f.swap(A, DAY, true);
+    const start = await f.page.evaluate(id => {
+      const start = Date.now();
+      Native.onmessage({data:JSON.stringify({id, error:'limit', failureKind:'RATE_LIMITED',
+        retryable:true, retryAfterMs:60000})});
+      return start;
+    }, req.id);
+    const points = indexSamples('day',100);
+    await f.reply((await f.requests('getArchive')).at(-1),
+      {source:'Federal Reserve',through:points.at(-1).timestamp,points});
+    await paint(f.page);
+    const state = (await f.requests('historyState')).at(-1).payload;
+    assert.equal(state.venueFailure,'RATE_LIMITED');
+    assert.ok(state.venueRetryAt >= start + 60000);
+    assert.equal(state.count,100);
+    assert.equal((await f.requests('getBars')).length,1);
+    assert.equal((await f.requests('subscribeBar')).length,0);
+  }],
+  ['failed archive leaves live bars and reports the failure', async f => {
+    const req = await f.swap(A,DAY,true);
+    await f.reply(req,{bars:bars(125),hasMoreOlder:false});
+    await paint(f.page);
+    await f.fail((await f.requests('getArchive')).at(-1));
+    await paint(f.page);
+    assert.equal((await f.requests('historyState')).at(-1).payload.archiveFailed,true);
+    assert.equal((await f.data()).at(-1).close,125);
+    assert.equal((await f.requests('getBars')).length,1);
+  }],
   ['history navigation walks sparse daily pages, lands at the oldest bar and returns to live', async f => {
     const make = (first, count) => Array.from({length:count}, (_,i) => ({
       ...bars(20)[0], timestamp:Date.UTC(2017,0,1+first+i)
@@ -238,6 +422,29 @@ const tests = [
     await f.page.evaluate(()=>tg.navigateHistory(false));
     await paint(f.page);
     assert.ok((await f.page.evaluate(()=>testChart.getVisibleRange())).to>=3652);
+  }],
+  ['weekly public readings stay close-only and use weekly counts for month candles', async f => {
+    const symbol = indexSymbol('REF_EIA_WTI');
+    const weekly = indexSamples('week', 900).map(({timestamp,close}) => ({timestamp,close}));
+    await f.index(symbol, 'week', weekly);
+    const marks = () => f.page.evaluate(() => testChart.getStyles().candle.priceMark.last.show);
+    const legend = () => f.page.evaluate(() => testChart.getStyles().candle.tooltip.legend.template);
+    assert.deepEqual((await legend()).map(row=>row.value), ['{close}']);
+    await f.page.evaluate(()=>tg.navigateHistory(true));
+    await paint(f.page);
+    assert.equal(await marks(), false);
+    assert.deepEqual(await f.page.evaluate(() => {
+      const row = testChart.getStyles().candle.tooltip.legend.template;
+      return [row({next:null}).length, row({next:{}}).length];
+    }), [0, 1]);
+    await f.page.evaluate(()=>tg.navigateHistory(false));
+    await paint(f.page);
+    assert.equal(await marks(), true);
+    await f.index(symbol, 'month', indexSamples('month', 50).map(p=>({...p, samples:'4w'})));
+    assert.equal((await legend()).at(-1).value, '{samples}');
+    assert.equal((await f.requests('getBars')).length, 0);
+    await f.load(A);
+    assert.equal(await marks(), true);
   }],
   ['all eight indices run supported studies together and never request exchange data', async f => {
     const page = f.page;
@@ -911,6 +1118,21 @@ const tests = [
     assert.deepEqual(await f.data(), []);
     await f.fail(request);
     assert.deepEqual(await f.data(), []);
+  }],
+  ['data state exposes when automatic retries are exhausted', async f => {
+    let request = await f.swap(A);
+    for (const [attempt, wait] of [1000, 2000, 4000, null].entries()) {
+      await f.fail(request);
+      const state = (await f.requests('dataState')).at(-1).payload;
+      assert.equal(state.ready, false);
+      assert.equal(state.automaticRetryInMs, wait);
+      if (wait !== null) {
+        await f.page.waitForFunction(count =>
+          requests.filter(r => r.action === 'getBars').length === count, attempt + 2);
+        request = (await f.requests('getBars')).at(-1);
+      }
+    }
+    assert.equal((await f.requests('getBars')).length, 4);
   }],
   ['same target keeps its bars while refresh is pending', async f => {
     await f.load();

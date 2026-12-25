@@ -17,7 +17,7 @@ class ChartProtocolTest {
     fun `parses a getBars request, ignoring keys the JS side added`() {
         val raw = """
             {"id":"r7","action":"getBars","payload":{
-              "exchange":"kraken","ticker":"BTC/EUR","instId":"XXBTZEUR",
+              "exchange":"gate","ticker":"BTC/EUR","instId":"BTC_EUR",
               "type":"forward","timestamp":1750000000000,"span":1,"unit":"hour","limit":300,
               "somethingNew":true}}
         """.trimIndent()
@@ -27,9 +27,9 @@ class ChartProtocolTest {
         assertEquals(ChartProtocol.ACTION_GET_BARS, req.action)
 
         val payload = json.decodeFromJsonElement(GetBarsReq.serializer(), req.payload)
-        assertEquals("kraken", payload.exchange)
+        assertEquals("gate", payload.exchange)
         assertEquals("BTC/EUR", payload.ticker)
-        assertEquals("XXBTZEUR", payload.instId)
+        assertEquals("BTC_EUR", payload.instId)
         assertEquals("forward", payload.type)
         assertEquals(1_750_000_000_000L, payload.timestamp)
         assertEquals(1, payload.span)
@@ -113,9 +113,10 @@ class ChartProtocolTest {
 
     @Test
     fun `exchange and ticker rebuild the canonical key`() {
-        assertEquals(MarketKey("kraken:BTC/EUR"), ChartProtocol.marketKeyOf("kraken", "BTC/EUR"))
+        assertEquals(MarketKey("gate:BTC/EUR"), ChartProtocol.marketKeyOf("gate", "BTC/EUR"))
+        assertNull(ChartProtocol.marketKeyOf("kraken", "BTC/EUR"))
         assertNull(ChartProtocol.marketKeyOf("nasdaq", "BTC/EUR"))
-        assertNull(ChartProtocol.marketKeyOf("kraken", "BTC"))
+        assertNull(ChartProtocol.marketKeyOf("gate", "BTC"))
         assertNull(ChartProtocol.marketKeyOf("", ""))
     }
 }

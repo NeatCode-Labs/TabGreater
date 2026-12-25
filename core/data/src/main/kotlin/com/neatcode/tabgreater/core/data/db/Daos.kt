@@ -193,8 +193,7 @@ interface MarketDao {
               :pairSearch = 1 AND (
                 instr(upper(display_name), :pairDisplayPrefix) = 1
                 OR (
-                  (:exactBase = '' OR base = :exactBase OR underlying = :exactBase OR upper(native_symbol) = :exactBase
-                    OR (exchange = 'bingx' AND :quotePrefix = '' AND (underlying || quote) = :exactBase))
+                  (:exactBase = '' OR base = :exactBase OR underlying = :exactBase OR upper(native_symbol) = :exactBase)
                   AND instr(quote, :quotePrefix) = 1
                 )
               )
@@ -202,8 +201,7 @@ interface MarketDao {
             OR (
               :hasSlash = 0 AND :compactPrefix != ''
               AND (base LIKE :compactPrefix || '%' OR quote LIKE :compactPrefix || '%'
-                OR underlying LIKE :compactPrefix || '%' OR (base || quote) LIKE :compactQuery || '%'
-                OR (exchange = 'bingx' AND (underlying || quote) LIKE :compactQuery || '%'))
+                OR underlying LIKE :compactPrefix || '%' OR (base || quote) LIKE :compactQuery || '%')
             )
             OR (
               :pairSearch = 0 AND (
@@ -262,11 +260,8 @@ interface MarketDao {
     @Query("UPDATE markets SET active = 0 WHERE exchange = :exchange AND updated_at < :refreshedAt")
     suspend fun deactivateStale(exchange: String, refreshedAt: Long)
 
-    @Query("DELETE FROM markets WHERE exchange = :exchange AND market_key NOT IN (:keepKeys)")
-    suspend fun deleteMissing(exchange: String, keepKeys: List<String>)
-
     /**
-     * Variable-count-safe equivalent of [deleteMissing]: a refresh stamps every surviving row with
+     * Variable-count-safe stale cleanup: a refresh stamps every surviving row with
      * the same `updated_at`, so anything older was not in the exchange's new instrument list.
      * Binance alone returns ~3000 markets, well past SQLite's bound-variable limit.
      */
@@ -305,6 +300,15 @@ interface CandleDao {
 
     @Query("DELETE FROM candles WHERE market_key = :key AND timeframe = :timeframe AND open_time < :before")
     suspend fun prune(key: String, timeframe: String, before: Long)
+
+    /** Atomic upsert + rolling-window prune in a single SQLite transaction. */
+    @Transaction
+    suspend fun upsertAndPrune(key: String, timeframe: String, candles: List<CandleEntity>, maxKeep: Int) {
+        if (candles.isEmpty()) return
+        upsertAll(candles)
+        val keep = latest(key, timeframe, maxKeep)
+        if (keep.size >= maxKeep) prune(key, timeframe, keep.last().openTime)
+    }
 
     /** Every market that has cached candles, so stale ones can be diffed in Kotlin. */
     @Query("SELECT DISTINCT market_key FROM candles")

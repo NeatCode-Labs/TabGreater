@@ -139,6 +139,43 @@ class HyperliquidAdapterSocketTest {
         assertEquals(1, server.requestCount) // Both subscription types shared one connection.
     }
 
+    @Test
+    fun `empty watchTickers stays open until cancelled and collectors stay isolated by market`() = runBlocking {
+        var emptyCompleted = false
+        val emptyJob = scope.launch {
+            adapter.watchTickers(emptyList()).collect { error("unexpected emission") }
+            emptyCompleted = true
+        }
+        val antChannel = Channel<Ticker>(Channel.UNLIMITED)
+        val btcChannel = Channel<Ticker>(Channel.UNLIMITED)
+        val antJob = scope.launch { adapter.watchTickers(listOf(HIP3_ANTHROPIC)).collect { antChannel.send(it) } }
+        val btcJob = scope.launch { adapter.watchTickers(listOf(PERP_BTC)).collect { btcChannel.send(it) } }
+
+        val socket = awaitServerSocket()
+        repeat(4) { awaitServerMessage() }
+
+        socket.send(
+            """{"channel":"trades","data":[{"coin":"BTC","side":"B","px":"90000.0","sz":"1","time":1787415256000}]}""",
+        )
+        socket.send(
+            """{"channel":"trades","data":[{"coin":"xyz:ANT","side":"B","px":"11.0","sz":"1","time":1787415256001}]}""",
+        )
+
+        val antTick = withTimeout(TIMEOUT_MS) { antChannel.receive() }
+        val btcTick = withTimeout(TIMEOUT_MS) { btcChannel.receive() }
+        assertEquals(HIP3_ANTHROPIC.key, antTick.key)
+        assertEquals(PERP_BTC.key, btcTick.key)
+        assertTrue(antChannel.tryReceive().isFailure)
+        assertTrue(btcChannel.tryReceive().isFailure)
+        assertTrue(emptyJob.isActive)
+        assertFalse(emptyCompleted)
+
+        emptyJob.cancelAndJoin()
+        antJob.cancelAndJoin()
+        btcJob.cancelAndJoin()
+        assertEquals(1000, withTimeout(TIMEOUT_MS) { closed.await() })
+    }
+
     private suspend fun awaitServerSocket(): WebSocket = withTimeout(TIMEOUT_MS) { serverSockets.receive() }
 
     private suspend fun awaitServerMessage(): String = withTimeout(TIMEOUT_MS) { serverMessages.receive() }
@@ -150,6 +187,12 @@ class HyperliquidAdapterSocketTest {
             key = MarketKey.of(ExchangeId.HYPERLIQUID, "HIP3_XYZ_ANT", "USD"),
             nativeSymbol = "xyz:ANT",
             pricePrecision = 2,
+        )
+
+        val PERP_BTC = Market(
+            key = MarketKey.of(ExchangeId.HYPERLIQUID, "PERP_BTC", "USD"),
+            nativeSymbol = "BTC",
+            pricePrecision = 1,
         )
     }
 }

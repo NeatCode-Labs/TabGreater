@@ -13,6 +13,8 @@ import com.neatcode.tabgreater.core.live.WidgetRefresh
 import com.neatcode.tabgreater.core.model.ImportMode
 import com.neatcode.tabgreater.core.model.backup.WatchlistBackupCodec
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Settings: the display switches, the live/widget knobs and the JSON export/import of every
@@ -56,6 +59,9 @@ class SettingsViewModel(
      */
     internal var backupIo: BackupIo = ContentResolverBackupIo(application)
 
+    /** Off-main dispatcher for JSON encoding/decoding of up to [BackupFiles.MAX_BYTES]. */
+    internal var codecDispatcher: CoroutineDispatcher = Dispatchers.Default
+
     /** Seam for tests so exported file names and timestamps are deterministic. */
     internal var now: () -> Long = System::currentTimeMillis
 
@@ -74,13 +80,12 @@ class SettingsViewModel(
     val events: Flow<SettingsEvent> = eventChannel.receiveAsFlow()
 
     val uiState: StateFlow<SettingsUiState> = combine(
-        combine(settings.shrinkZeros, settings.watchlistRefreshMs, settings.themeMode, settings.bingxHistoryEnabled) {
-            shrinkZeros, refreshMs, themeMode, bingxHistoryEnabled ->
+        combine(settings.shrinkZeros, settings.watchlistRefreshMs, settings.themeMode) {
+            shrinkZeros, refreshMs, themeMode ->
             SettingsUiState(
                 themeMode = themeMode,
                 shrinkZeros = shrinkZeros,
                 watchlistRefreshMs = refreshMs,
-                bingxHistoryEnabled = bingxHistoryEnabled,
             )
         },
         busy,
@@ -103,10 +108,6 @@ class SettingsViewModel(
 
     fun setShrinkZeros(enabled: Boolean) {
         viewModelScope.launch { settings.setShrinkZeros(enabled) }
-    }
-
-    fun setBingxHistoryEnabled(enabled: Boolean) {
-        viewModelScope.launch { settings.setBingxHistoryEnabled(enabled) }
     }
 
     /** Redraw cadence of the watchlist grid and the chart header; no service involved. */
@@ -145,7 +146,8 @@ class SettingsViewModel(
             busy.value = true
             try {
                 val backup = watchlistRepository.exportBackup(now())
-                backupIo.write(uri, WatchlistBackupCodec.encode(backup))
+                val encoded = runCodec { WatchlistBackupCodec.encode(backup) }
+                backupIo.write(uri, encoded)
                 eventChannel.send(SettingsEvent.Exported(backup.watchlists.size))
             } catch (e: CancellationException) {
                 throw e
@@ -163,7 +165,8 @@ class SettingsViewModel(
         viewModelScope.launch {
             busy.value = true
             try {
-                val backup = WatchlistBackupCodec.decode(backupIo.read(uri)).getOrElse { e ->
+                val raw = backupIo.read(uri)
+                val backup = runCodec { WatchlistBackupCodec.decode(raw) }.getOrElse { e ->
                     Log.w(TAG, "not a backup file", e)
                     eventChannel.send(SettingsEvent.NotABackup)
                     return@launch
@@ -183,6 +186,9 @@ class SettingsViewModel(
             }
         }
     }
+
+    private suspend inline fun <T> runCodec(crossinline block: () -> T): T =
+        if (backupIo is ContentResolverBackupIo) withContext(codecDispatcher) { block() } else block()
 
     /** Applies the backup the user confirmed in the import-mode dialog. */
     fun confirmImport(mode: ImportMode) {

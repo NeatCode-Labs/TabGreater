@@ -8,6 +8,7 @@ import com.neatcode.tabgreater.core.model.AssetClass
 import com.neatcode.tabgreater.core.model.Candle
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.MarketSeriesId
 import com.neatcode.tabgreater.core.model.InstrumentKind
@@ -15,6 +16,7 @@ import com.neatcode.tabgreater.core.model.SortMode
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.TileSize
 import com.neatcode.tabgreater.core.model.Timeframe
+import com.neatcode.tabgreater.core.model.TradFiGroup
 import com.neatcode.tabgreater.core.model.Watchlist
 import com.neatcode.tabgreater.core.model.WatchlistItem
 import java.time.LocalDateTime
@@ -78,6 +80,8 @@ internal fun MarketEntity.toModelOrNull(): Market? {
         outcomeSide = outcomeSide,
         expiresAt = legacyExpiry,
         rolloverSeriesId = rolloverSeriesId ?: fallbackSeriesId,
+        tradingSchedule = MarketHours.fromId(tradingSchedule),
+        tradFiGroup = TradFiGroup.fromId(tradFiGroup),
     )
 }
 
@@ -121,6 +125,8 @@ internal fun Market.toEntity(updatedAt: Long): MarketEntity = MarketEntity(
     outcomeSide = outcomeSide,
     expiresAt = expiresAt,
     rolloverSeriesId = rolloverSeriesId,
+    tradingSchedule = tradingSchedule.id,
+    tradFiGroup = tradFiGroup?.id,
 )
 
 internal fun CandleEntity.toModel(): Candle = Candle(

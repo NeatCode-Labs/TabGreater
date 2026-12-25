@@ -15,7 +15,7 @@ class ChartShareTest {
     @get:Rule
     val folder = TemporaryFolder()
 
-    private val key = MarketKey("kraken:BTC/EUR")
+    private val key = MarketKey("gate:BTC/EUR")
     private val zone = ZoneId.of("Europe/Zagreb")
 
     // 2026-08-23T13:52:30Z = 15:52:30 in Zagreb (CEST).
@@ -25,7 +25,7 @@ class ChartShareTest {
     fun `file name carries exchange, pair, timeframe and a second stamp without path characters`() {
         val name = ChartShare.fileName(key, Timeframe.D1, now, zone)
 
-        assertEquals("TabGreater_KRAKEN_BTC-EUR_1D_20260823-155230.png", name)
+        assertEquals("TabGreater_GATE.IO_BTC-EUR_1D_20260823-155230.png", name)
         assertEquals(false, name.contains('/') || name.contains(':'))
     }
 
@@ -35,7 +35,7 @@ class ChartShareTest {
         val name = ChartShare.fileName(key, Timeframe.D1, now, zone)
         val first = ChartShare.newImageFile(dir, name).apply { writeText("first") }
         val second = ChartShare.newImageFile(dir, name).apply { writeText("second") }
-        assertEquals("TabGreater_KRAKEN_BTC-EUR_1D_20260823-155230 (1).png", second.name)
+        assertEquals("TabGreater_GATE.IO_BTC-EUR_1D_20260823-155230 (1).png", second.name)
         assertEquals("first", first.readText())
         assertEquals("second", second.readText())
     }
@@ -44,13 +44,13 @@ class ChartShareTest {
     fun `index and tokenized market filenames are valid on shared storage`() {
         assertEquals("TabGreater_MARKET INDICES_TOTAL3_1W_20260823-155230.png",
             ChartShare.fileName(MarketKey("indices:TOTAL3/USD"), Timeframe.W1, now, zone))
-        assertEquals("TabGreater_HYPERLIQUID_xyz-ANT-USD_1D_20260823-155230.png",
-            ChartShare.fileName(MarketKey("hyperliquid:xyz:ANT/USD"), Timeframe.D1, now, zone))
+        assertEquals("TabGreater_HYPERLIQUID_HIP3_XYZ_ANT-USD_1D_20260823-155230.png",
+            ChartShare.fileName(MarketKey("hyperliquid:HIP3_XYZ_ANT/USD"), Timeframe.D1, now, zone))
     }
 
     @Test
     fun `footer names the market, the timeframe and the local time`() {
-        assertEquals("KRAKEN · BTC/EUR · 1D · 2026-08-23 15:52", ChartShare.footerText(key, Timeframe.D1, now, zone))
+        assertEquals("GATE.IO · BTC/EUR · 1D · 2026-08-23 15:52", ChartShare.footerText(key, Timeframe.D1, now, zone))
         assertEquals("GATE.IO · ETH/USDT · 15m · 2026-08-23 15:52",
             ChartShare.footerText(MarketKey("gate:ETH/USDT"), Timeframe.M15, now, zone))
         assertEquals("HYPERLIQUID · xyz:ANT · 1D · 2026-08-23 15:52",

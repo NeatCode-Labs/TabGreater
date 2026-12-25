@@ -37,6 +37,36 @@ class RoomWatchlistRepositoryTest {
     }
 
     @Test
+    fun `a first star creates Main and toggles only the selected market`() = runTest {
+        val btc = key("gate:BTC/EUR")
+        assertTrue(repository.toggleItem(null, btc))
+        val main = repository.observeWatchlists().first().single()
+        assertEquals("Main", main.name)
+        assertEquals(listOf(btc), repository.observeItems(main.id).first().map { it.key })
+        val other = repository.createWatchlist("Other")
+        assertTrue(repository.toggleItem(other, btc))
+        assertTrue(repository.toggleItem(other, btc))
+        assertTrue(repository.observeItems(other).first().isEmpty())
+        assertEquals(listOf(btc), repository.observeItems(main.id).first().map { it.key })
+        repository.reorderWatchlists(listOf(other, main.id))
+        assertTrue(repository.toggleItem(-1L, btc))
+        assertEquals(listOf(btc), repository.observeItems(other).first().map { it.key })
+        assertEquals(2, repository.observeWatchlists().first().size)
+    }
+
+    @Test
+    fun `a full list permits unstar and keeps the remaining order`() = runTest {
+        val id = repository.ensureDefault()
+        val keys = (1..Limits.MAX_ITEMS_PER_WATCHLIST).map { key("gate:C$it/EUR") }
+        val extra = key("gate:BTC/EUR")
+        repository.addItems(id, keys)
+        assertFalse(repository.toggleItem(id, extra))
+        assertTrue(repository.toggleItem(id, keys.first()))
+        assertTrue(repository.toggleItem(id, extra))
+        assertEquals(keys.drop(1) + extra, repository.observeItems(id).first().map { it.key })
+    }
+
+    @Test
     fun `addItems appends in order and ignores duplicates`() = runTest {
         val id = repository.ensureDefault()
         repository.addItems(id, listOf(key("binance:BTC/EUR"), key("binance:ETH/EUR")))
@@ -87,10 +117,10 @@ class RoomWatchlistRepositoryTest {
         val main = repository.ensureDefault()
         val other = repository.createWatchlist("Alts")
         repository.addItems(main, listOf(key("binance:BTC/EUR")))
-        repository.addItems(other, listOf(key("binance:BTC/EUR"), key("kraken:ETH/EUR")))
+        repository.addItems(other, listOf(key("binance:BTC/EUR"), key("gate:ETH/EUR")))
 
         assertEquals(
-            setOf(key("binance:BTC/EUR"), key("kraken:ETH/EUR")),
+            setOf(key("binance:BTC/EUR"), key("gate:ETH/EUR")),
             repository.observeAllKeys().first(),
         )
     }
@@ -153,7 +183,7 @@ class RoomWatchlistRepositoryTest {
         repository.setPeriod(main, SparkPeriod.DAYS_30)
         repository.setTileSize(main, TileSize.LARGE)
         repository.setSort(main, SortMode.CHANGE)
-        repository.addItems(main, listOf(key("binance:BTC/EUR"), key("kraken:ETH/EUR")))
+        repository.addItems(main, listOf(key("binance:BTC/EUR"), key("gate:ETH/EUR")))
         val source = repository.observeItems(main).first()
         repository.setAccentColor(source.first().id, 0xFFFFBF66L)
 
@@ -168,7 +198,7 @@ class RoomWatchlistRepositoryTest {
         assertEquals(SortMode.CHANGE, copy.sort)
 
         val copied = repository.observeItems(copyId).first()
-        assertEquals(listOf("binance:BTC/EUR", "kraken:ETH/EUR"), copied.map { it.key.value })
+        assertEquals(listOf("binance:BTC/EUR", "gate:ETH/EUR"), copied.map { it.key.value })
         assertEquals(listOf(0, 1), copied.map { it.position })
         assertEquals(listOf(0xFFFFBF66L, null), copied.map { it.accentColor })
         // The source is untouched.
@@ -217,7 +247,7 @@ class RoomWatchlistRepositoryTest {
         val c = repository.createWatchlist("C")
         repository.setPeriod(b, SparkPeriod.HOUR_1)
         repository.setTileSize(b, TileSize.COMPACT)
-        repository.addItems(b, listOf(key("binance:BTC/EUR"), key("kraken:ETH/EUR")))
+        repository.addItems(b, listOf(key("binance:BTC/EUR"), key("gate:ETH/EUR")))
         repository.setAccentColor(repository.observeItems(b).first().last().id, 0xFF66BB6AL)
 
         val snapshot = repository.snapshotWatchlist(b)!!
@@ -237,7 +267,7 @@ class RoomWatchlistRepositoryTest {
         assertEquals(SparkPeriod.HOUR_1, list.period)
         assertEquals(TileSize.COMPACT, list.tileSize)
         val items = repository.observeItems(restored).first()
-        assertEquals(listOf("binance:BTC/EUR", "kraken:ETH/EUR"), items.map { it.key.value })
+        assertEquals(listOf("binance:BTC/EUR", "gate:ETH/EUR"), items.map { it.key.value })
         assertEquals(listOf(null, 0xFF66BB6AL), items.map { it.accentColor })
     }
 
@@ -298,7 +328,7 @@ class RoomWatchlistRepositoryTest {
         val main = repository.ensureDefault()
         val alts = repository.createWatchlist("Alts")
         repository.addItems(main, listOf(key("binance:A/EUR"), key("binance:B/EUR")))
-        repository.addItems(alts, listOf(key("kraken:C/EUR"), key("kraken:D/EUR")))
+        repository.addItems(alts, listOf(key("gate:C/EUR"), key("gate:D/EUR")))
         val mainItems = repository.observeItems(main).first()
         val altItems = repository.observeItems(alts).first()
 
@@ -309,7 +339,7 @@ class RoomWatchlistRepositoryTest {
             repository.observeItems(main).first().map { it.key.value },
         )
         assertEquals(
-            listOf("kraken:D/EUR", "kraken:C/EUR"),
+            listOf("gate:D/EUR", "gate:C/EUR"),
             repository.observeItems(alts).first().map { it.key.value },
         )
     }
@@ -338,7 +368,7 @@ class RoomWatchlistRepositoryTest {
         val main = repository.ensureDefault()
         val alts = repository.createWatchlist("Alts")
         repository.addItems(alts, (0 until Limits.MAX_ITEMS_PER_WATCHLIST).map { key("binance:F$it/EUR") })
-        repository.addItems(main, listOf(key("kraken:BTC/EUR"), key("kraken:ETH/EUR")))
+        repository.addItems(main, listOf(key("gate:BTC/EUR"), key("gate:ETH/EUR")))
         val items = repository.observeItems(main).first()
 
         val movedCount = repository.moveItemsToWatchlist(items.map { it.id }, alts)
@@ -346,7 +376,7 @@ class RoomWatchlistRepositoryTest {
         assertEquals(0, movedCount)
         // Nothing fitted, so nothing was destroyed: both tickers survive, in their order.
         assertEquals(
-            listOf("kraken:BTC/EUR", "kraken:ETH/EUR"),
+            listOf("gate:BTC/EUR", "gate:ETH/EUR"),
             repository.observeItems(main).first().map { it.key.value },
         )
         assertEquals(Limits.MAX_ITEMS_PER_WATCHLIST, repository.observeItems(alts).first().size)
@@ -359,7 +389,7 @@ class RoomWatchlistRepositoryTest {
         repository.addItems(alts, (0 until Limits.MAX_ITEMS_PER_WATCHLIST - 1).map { key("binance:F$it/EUR") })
         repository.addItems(
             main,
-            listOf(key("kraken:BTC/EUR"), key("kraken:ETH/EUR"), key("kraken:SOL/EUR")),
+            listOf(key("gate:BTC/EUR"), key("gate:ETH/EUR"), key("gate:SOL/EUR")),
         )
         val items = repository.observeItems(main).first()
 
@@ -367,12 +397,12 @@ class RoomWatchlistRepositoryTest {
 
         assertEquals(1, movedCount)
         assertEquals(
-            listOf("kraken:ETH/EUR", "kraken:SOL/EUR"),
+            listOf("gate:ETH/EUR", "gate:SOL/EUR"),
             repository.observeItems(main).first().map { it.key.value },
         )
         val target = repository.observeItems(alts).first()
         assertEquals(Limits.MAX_ITEMS_PER_WATCHLIST, target.size)
-        assertEquals("kraken:BTC/EUR", target.last().key.value)
+        assertEquals("gate:BTC/EUR", target.last().key.value)
     }
 
     @Test
@@ -380,7 +410,7 @@ class RoomWatchlistRepositoryTest {
         val main = repository.ensureDefault()
         val alts = repository.createWatchlist("Alts")
         repository.addItems(alts, (0 until Limits.MAX_ITEMS_PER_WATCHLIST).map { key("binance:F$it/EUR") })
-        repository.addItems(main, listOf(key("binance:F0/EUR"), key("kraken:BTC/EUR")))
+        repository.addItems(main, listOf(key("binance:F0/EUR"), key("gate:BTC/EUR")))
         val items = repository.observeItems(main).first()
 
         val movedCount = repository.moveItemsToWatchlist(items.map { it.id }, alts)
@@ -388,7 +418,7 @@ class RoomWatchlistRepositoryTest {
         // The duplicate is checked before the cap: its market lives on in the target, so the
         // source row goes; the one that needs a free slot stays.
         assertEquals(1, movedCount)
-        assertEquals(listOf("kraken:BTC/EUR"), repository.observeItems(main).first().map { it.key.value })
+        assertEquals(listOf("gate:BTC/EUR"), repository.observeItems(main).first().map { it.key.value })
         assertEquals(Limits.MAX_ITEMS_PER_WATCHLIST, repository.observeItems(alts).first().size)
     }
 
@@ -458,7 +488,7 @@ class RoomWatchlistRepositoryTest {
         val main = repository.ensureDefault()
         val alts = repository.createWatchlist("Alts")
         repository.setPeriod(alts, SparkPeriod.DAYS_7)
-        repository.addItems(main, listOf(key("binance:BTC/EUR"), key("kraken:ETH/EUR")))
+        repository.addItems(main, listOf(key("binance:BTC/EUR"), key("gate:ETH/EUR")))
         repository.setAccentColor(repository.observeItems(main).first().first().id, 0xFFFFBF66L)
 
         val backup = repository.exportBackup(exportedAt = 42L)
@@ -468,7 +498,7 @@ class RoomWatchlistRepositoryTest {
         assertEquals(listOf("Main", "Alts"), backup.watchlists.map { it.name })
         assertEquals("7d", backup.watchlists[1].period)
         assertEquals(
-            listOf("binance:BTC/EUR", "kraken:ETH/EUR"),
+            listOf("binance:BTC/EUR", "gate:ETH/EUR"),
             backup.watchlists[0].items.map { it.key },
         )
         assertEquals("#FFFFBF66", backup.watchlists[0].items[0].accentColor)
@@ -480,7 +510,7 @@ class RoomWatchlistRepositoryTest {
         val main = repository.ensureDefault()
         repository.addItems(main, listOf(key("binance:OLD/EUR")))
 
-        val result = repository.importBackup(backupOf(entry("Fresh", "binance:BTC/EUR", "kraken:ETH/EUR")), ImportMode.REPLACE)
+        val result = repository.importBackup(backupOf(entry("Fresh", "binance:BTC/EUR", "gate:ETH/EUR")), ImportMode.REPLACE)
 
         assertEquals(1, result.watchlistsAdded)
         assertEquals(2, result.itemsAdded)
@@ -488,7 +518,7 @@ class RoomWatchlistRepositoryTest {
         val lists = repository.observeWatchlists().first()
         assertEquals(listOf("Fresh"), lists.map { it.name })
         assertEquals(
-            listOf("binance:BTC/EUR", "kraken:ETH/EUR"),
+            listOf("binance:BTC/EUR", "gate:ETH/EUR"),
             repository.observeItems(lists.single().id).first().map { it.key.value },
         )
     }
@@ -525,7 +555,7 @@ class RoomWatchlistRepositoryTest {
 
         val result = repository.importBackup(
             backupOf(
-                entry("  main  ", "binance:BTC/EUR", "kraken:ETH/EUR"),
+                entry("  main  ", "binance:BTC/EUR", "gate:ETH/EUR"),
                 entry("Alts", "binance:SOL/EUR"),
             ),
             ImportMode.MERGE,
@@ -536,7 +566,7 @@ class RoomWatchlistRepositoryTest {
         assertEquals(2, result.itemsAdded)
         assertEquals(1, result.itemsSkipped)
         assertEquals(
-            listOf("binance:BTC/EUR", "kraken:ETH/EUR"),
+            listOf("binance:BTC/EUR", "gate:ETH/EUR"),
             repository.observeItems(main).first().map { it.key.value },
         )
         val alts = repository.observeWatchlists().first().last()

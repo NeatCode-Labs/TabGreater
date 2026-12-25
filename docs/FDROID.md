@@ -107,12 +107,13 @@ reproducible build. The project itself is therefore on JDK 21 (`gradle/libs.vers
 ```yaml
 AntiFeatures:
   NonFreeNet:
-    en-US: Prices and candles are fetched from the public market-data APIs of Binance,
-      Gate.io, Kraken, KuCoin and MEXC, whose server software is not free. The add-pair
-      screen also queries CoinGecko's public ranking at most once a day for its "popular
-      pairs" chips; that call is optional and falls back to a cached or built-in list.
-      The app has no backend of its own, no account and no API keys, and works with
-      any subset of the five exchanges.
+    en-US: Market data comes from the public APIs of Binance, Gate.io and Hyperliquid
+      (whose server software is not free), along with public history archives from
+      Binance and Gate.io. Popular pairs and daily crypto indices share one public
+      CoinGecko ranking request per 24 hours at most. Supported macro charts also
+      fetch official public archives from the ECB, Federal Reserve Board, U.S.
+      Treasury, U.S. EIA (weekly petroleum) and BIS. TabGreater has no backend of
+      its own, no account and no API keys.
 Categories:
   - Market & Price
 License: GPL-3.0-or-later
@@ -197,13 +198,14 @@ Linux environment; the pipeline does the same job.
   find it. Build it from a clean clone of the tag with JDK 21, so it matches what F-Droid builds.
 - Add `metadata/en-US/changelogs/<versionCode>.txt` in this repository for each release — that is the
   "What's New" F-Droid clients show.
-- The app uses public market-data APIs from Binance, BingX, Gate.io, Hyperliquid, Kraken, KuCoin and MEXC,
-  and public archives from Binance, Gate.io and Kraken for supported history. CoinGecko's public
-  ranking supplies quick-add suggestions and daily market indices, with one shared request per
-  24-hour period at most. Index history builds on the device from successful readings.
-  BingX watchlist pairs also request trading schedules and private candle history in the background
-  by default. **Settings → Watchlists → Download BingX history** controls these downloads. See the
-  [privacy policy](PRIVACY.md) for what these requests contain.
+- The app uses public market-data APIs from Binance, Gate.io and Hyperliquid,
+  public exchange archives from Binance and Gate.io, and official public macro
+  archives from the ECB, Federal Reserve Board (H.10/H.15), U.S. Treasury (CC0),
+  U.S. EIA (weekly petroleum) and BIS (`WS_EER`). CoinGecko's public ranking
+  supplies quick-add suggestions and eight daily crypto market indices, with one
+  shared request per 24-hour period at most. Index history builds on the device
+  from successful readings. See the [privacy policy](PRIVACY.md) for what these
+  requests contain.
 - If the build recipe needs changing (new AGP, new NDK, a new prebuild step), that is a merge request
   against the upstream `master` of `fdroiddata`.
 - Watch https://f-droid.org/packages/com.neatcode.tabgreater/ after each tag. A new version takes a

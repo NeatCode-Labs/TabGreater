@@ -70,26 +70,25 @@ class MarketIndexSearchRoomTest {
             InstrumentationRegistry.getInstrumentation().targetContext, TabGreaterDatabase::class.java,
         ).build()
         try {
-            val contract = MarketKey("bingx:PERP_DXY/USDT")
-            val spot = MarketKey("binance:DXY/USDT")
-            val bingx = object : TestBinance() {
-                override val id = ExchangeId.BINGX
+            val contract = MarketKey("hyperliquid:HIP3_XYZ_CL/USD")
+            val spot = MarketKey("binance:CL/USDT")
+            val hl = object : TestBinance() {
+                override val id = ExchangeId.HYPERLIQUID
                 override suspend fun listMarkets() = listOf(
-                    Market(contract, "NCSIDXY2USD-USDT", 2, underlying = "DXY",
-                        instrumentKind = InstrumentKind.PERPETUAL, displayName = "DXY/USDT.P",
-                        description = "US Dollar Index · Perpetual contract"),
+                    Market(contract, "xyz:CL", 2, underlying = "CL",
+                        instrumentKind = InstrumentKind.PERPETUAL, displayName = "xyz:CL",
+                        description = "WTI Crude Oil · Perpetual contract"),
                 )
             }
             val spotSource = object : TestBinance() {
-                override suspend fun listMarkets() = listOf(Market(spot, "DXYUSDT", 2))
+                override suspend fun listMarkets() = listOf(Market(spot, "CLUSDT", 2))
             }
-            val repository = RoomMarketRepository(db.marketDao(), ExchangeRegistry(listOf(spotSource, bingx)))
+            val repository = RoomMarketRepository(db.marketDao(), ExchangeRegistry(listOf(spotSource, hl)))
             repository.refreshAll(force = true)
-            for (query in listOf("DXYUSDT.P", "dxy/usdt.p", "DXY PERP", "US Dollar Index")) {
+            for (query in listOf("xyz:CL", "WTI Crude Oil")) {
                 assertEquals(query, listOf(contract), repository.searchPage(query).map { it.key })
             }
-            for (query in listOf("DXY", "DXYUSDT", "DXY/USDT")) {
-                assertEquals(query, contract, repository.searchPage(query, exchange = ExchangeId.BINGX).single().key)
+            for (query in listOf("CL", "CLUSDT", "CL/USDT")) {
                 assertEquals(query, spot, repository.searchPage(query, instrumentKind = InstrumentKind.SPOT).single().key)
                 assertTrue(repository.searchPage(query, instrumentKind = InstrumentKind.INDEX).isEmpty())
             }

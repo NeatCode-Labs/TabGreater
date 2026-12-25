@@ -1,5 +1,6 @@
 package com.neatcode.tabgreater.ui.chart
 
+import com.neatcode.tabgreater.core.data.repo.WatchlistRepository
 import com.neatcode.tabgreater.core.model.Limits
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
@@ -54,7 +55,7 @@ class ChartViewModelTest {
     private var appSettings = FakeAppSettings()
     private val drawingState = MutableStateFlow(DrawingState.IDLE)
 
-    private val key = MarketKey("kraken:BTC/EUR")
+    private val key = MarketKey("gate:BTC/EUR")
 
     @Before
     fun setUp() {
@@ -81,27 +82,6 @@ class ChartViewModelTest {
      */
     private suspend fun ChartViewModel.nextEvent(): ChartEvent? =
         withTimeoutOrNull(EVENT_TIMEOUT_MS) { events.first() }
-
-    @Test
-    fun `history download preference is available for a pair on another watchlist`() = runTest(dispatcher) {
-        val bingxKey = MarketKey("bingx:PERP_DXY/USDT")
-        appSettings.setSelectedWatchlistId(watchlists.seed("Selected"))
-        val other = watchlists.seed("Other")
-        val viewModel = ChartViewModel(
-            bingxKey, markets, watchlists, live, sparklines, chartSettings, appSettings, drawingState,
-        )
-
-        assertNull(viewModel.bingxHistoryEnabledWhileFollowed.first())
-        watchlists.addItems(other, listOf(bingxKey))
-        assertEquals(true, viewModel.bingxHistoryEnabledWhileFollowed.first())
-        viewModel.setBingxHistoryEnabled(false)
-        advanceUntilIdle()
-        assertEquals(false, appSettings.bingxHistoryEnabled.first())
-        assertEquals(false, viewModel.bingxHistoryEnabledWhileFollowed.first())
-
-        watchlists.deleteWatchlist(other)
-        assertNull(viewModel.bingxHistoryEnabledWhileFollowed.first())
-    }
 
     @Test
     fun `header formats the ticker with the market's price precision`() = runTest(dispatcher) {
@@ -132,7 +112,7 @@ class ChartViewModelTest {
         assertEquals("65,609.7", state.bidText)
         assertEquals("65,609.8", state.askText)
         assertEquals("1.2M", state.volumeText)
-        assertEquals("KRAKEN", state.exchangeLabel)
+        assertEquals("GATE.IO", state.exchangeLabel)
         assertEquals("BTC/EUR", state.pair)
     }
 
@@ -203,7 +183,7 @@ class ChartViewModelTest {
 
     @Test
     fun `a pair the exchange does not list is reported as unavailable`() = runTest(dispatcher) {
-        val unknown = MarketKey("kraken:FOO/EUR")
+        val unknown = MarketKey("gate:FOO/EUR")
         val viewModel =
             ChartViewModel(unknown, markets, watchlists, live, sparklines, chartSettings, appSettings, drawingState)
         backgroundScope.launch(dispatcher) { viewModel.state.collect {} }
@@ -249,31 +229,84 @@ class ChartViewModelTest {
     }
 
     @Test
-    fun `with no watchlist at all the star is disabled instead of crashing`() = runTest(dispatcher) {
+    fun `opening a chart needs no list and the first star creates Main with the market`() = runTest(dispatcher) {
         val viewModel = viewModel()
         collecting(viewModel)
         advanceUntilIdle()
-        assertFalse(viewModel.state.value.canStar)
+        assertTrue(watchlists.watchlists.isEmpty())
+        assertTrue(viewModel.state.value.canStar)
+
+        viewModel.toggleStar()
+        advanceUntilIdle()
+        val main = watchlists.watchlists.single()
+        assertEquals("Main", main.name)
+        assertEquals(listOf(key), watchlists.items(main.id).map { it.key })
+        assertTrue(viewModel.state.value.starred)
+        assertNull(viewModel.nextEvent())
 
         viewModel.toggleStar()
         advanceUntilIdle()
         assertFalse(viewModel.state.value.starred)
+        assertEquals(main, watchlists.watchlists.single())
+        assertTrue(watchlists.items(main.id).isEmpty())
     }
 
     @Test
-    fun `with no watchlist the star reports it instead of doing nothing silently`() = runTest(dispatcher) {
+    fun `the first tap before state collection is saved and visible after reopening`() = runTest(dispatcher) {
+        viewModel().toggleStar()
+        advanceUntilIdle()
         val viewModel = viewModel()
         collecting(viewModel)
         advanceUntilIdle()
+        assertTrue(viewModel.state.value.starred)
+        assertEquals(listOf(key), watchlists.items(watchlists.watchlists.single().id).map { it.key })
+    }
 
+    @Test
+    fun `stale selection uses the first remaining list without creating Main`() = runTest(dispatcher) {
+        val removed = watchlists.seed("Removed")
+        val first = watchlists.seed("First")
+        val second = watchlists.seed("Second")
+        appSettings = FakeAppSettings(selectedWatchlistId = removed)
+        watchlists.deleteWatchlist(removed)
+        val viewModel = viewModel()
+        collecting(viewModel)
         viewModel.toggleStar()
         advanceUntilIdle()
-        assertEquals(ChartEvent.NoWatchlist, viewModel.nextEvent())
+        assertTrue(viewModel.state.value.starred)
+        assertEquals(listOf(first, second), watchlists.watchlists.map { it.id })
+        assertEquals(listOf(key), watchlists.items(first).map { it.key })
+        assertTrue(watchlists.items(second).isEmpty())
+    }
+
+    @Test
+    fun `a failed watchlist write reports an error and a new tap can retry`() = runTest(dispatcher) {
+        val repository = object : WatchlistRepository by watchlists {
+            private var fail = true
+            override suspend fun toggleItem(selectedWatchlistId: Long?, key: MarketKey): Boolean {
+                if (fail) {
+                    fail = false
+                    throw java.io.IOException("Test write failure")
+                }
+                return watchlists.toggleItem(selectedWatchlistId, key)
+            }
+        }
+        val vm = ChartViewModel(key, markets, repository, live, sparklines, chartSettings, appSettings, drawingState)
+        collecting(vm)
+        vm.toggleStar()
+        advanceUntilIdle()
+        assertEquals(ChartEvent.WatchlistUpdateFailed, vm.nextEvent())
+        assertTrue(watchlists.watchlists.isEmpty())
+        assertFalse(vm.state.value.starred)
+        vm.toggleStar()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.starred)
+        assertNull(vm.nextEvent())
     }
 
     @Test
     fun `a full watchlist disables the star and reports the cap`() = runTest(dispatcher) {
-        val full = watchlists.seed("Main", keys = (1..Limits.MAX_ITEMS_PER_WATCHLIST).map { "kraken:C$it/EUR" })
+        val full = watchlists.seed("Main", keys = (1..Limits.MAX_ITEMS_PER_WATCHLIST).map { "gate:C$it/EUR" })
         appSettings = FakeAppSettings(selectedWatchlistId = full)
         val viewModel = viewModel()
         collecting(viewModel)
@@ -289,7 +322,7 @@ class ChartViewModelTest {
 
     @Test
     fun `un-starring stays possible on a full watchlist`() = runTest(dispatcher) {
-        val keys = (1 until Limits.MAX_ITEMS_PER_WATCHLIST).map { "kraken:C$it/EUR" } + key.value
+        val keys = (1 until Limits.MAX_ITEMS_PER_WATCHLIST).map { "gate:C$it/EUR" } + key.value
         val full = watchlists.seed("Main", keys = keys)
         appSettings = FakeAppSettings(selectedWatchlistId = full)
         val viewModel = viewModel()

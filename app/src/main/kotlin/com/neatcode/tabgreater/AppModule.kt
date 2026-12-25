@@ -3,21 +3,21 @@ package com.neatcode.tabgreater
 import android.util.Log
 import com.neatcode.tabgreater.core.data.APP_SCOPE
 import com.neatcode.tabgreater.core.data.popular.MarketIndexAdapter
+import com.neatcode.tabgreater.core.exchange.DerivativesData
 import com.neatcode.tabgreater.core.exchange.ExchangeAdapter
+import com.neatcode.tabgreater.core.exchange.ExchangeRegistry
 import com.neatcode.tabgreater.core.exchange.binance.BinanceAdapter
-import com.neatcode.tabgreater.core.exchange.binance.BinanceFuturesData
-import com.neatcode.tabgreater.core.exchange.bingx.BingxAdapter
 import com.neatcode.tabgreater.core.exchange.gate.GateAdapter
 import com.neatcode.tabgreater.core.exchange.hyperliquid.HyperliquidAdapter
-import com.neatcode.tabgreater.core.exchange.kraken.KrakenAdapter
-import com.neatcode.tabgreater.core.exchange.kucoin.KuCoinAdapter
-import com.neatcode.tabgreater.core.exchange.mexc.MexcAdapter
+import com.neatcode.tabgreater.core.exchange.reference.ReferenceRepository
 import com.neatcode.tabgreater.core.live.LiveDiagnostics
 import com.neatcode.tabgreater.core.live.LiveTickerLauncher
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.MarketKey
+import com.neatcode.tabgreater.feature.chart.ChartArchives
 import com.neatcode.tabgreater.feature.chart.ChartBridge
 import com.neatcode.tabgreater.ui.chart.ChartViewModel
+import com.neatcode.tabgreater.ui.chart.TradFiArchives
 import com.neatcode.tabgreater.ui.manager.WatchlistManagerViewModel
 import com.neatcode.tabgreater.ui.search.TickerSearchViewModel
 import com.neatcode.tabgreater.ui.settings.SettingsViewModel
@@ -37,6 +37,8 @@ import org.koin.dsl.module
  * `dataModule`, `MarketDataRepository` from `liveModule`.
  */
 val appModule = module {
+    single { ReferenceRepository(get(), androidApplication().cacheDir.resolve("references")) }
+    single<ChartArchives> { TradFiArchives(get()) }
     // Exchange adapters: every definition bound to ExchangeAdapter is collected by ExchangeRegistry.
     single<ExchangeAdapter>(named(ExchangeId.BINANCE.id)) {
         BinanceAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("Binance"))
@@ -44,23 +46,8 @@ val appModule = module {
     single<ExchangeAdapter>(named(ExchangeId.GATE.id)) {
         GateAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("Gate"))
     } bind ExchangeAdapter::class
-    single<ExchangeAdapter>(named(ExchangeId.KRAKEN.id)) {
-        KrakenAdapter(
-            client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("Kraken"),
-            archiveCache = androidApplication().cacheDir.resolve("ohlcvt"),
-        )
-    } bind ExchangeAdapter::class
-    single<ExchangeAdapter>(named(ExchangeId.KUCOIN.id)) {
-        KuCoinAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("KuCoin"))
-    } bind ExchangeAdapter::class
-    single<ExchangeAdapter>(named(ExchangeId.MEXC.id)) {
-        MexcAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("MEXC"))
-    } bind ExchangeAdapter::class
     single<ExchangeAdapter>(named(ExchangeId.HYPERLIQUID.id)) {
         HyperliquidAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("Hyperliquid"))
-    } bind ExchangeAdapter::class
-    single<ExchangeAdapter>(named(ExchangeId.BINGX.id)) {
-        BingxAdapter(client = get(), scope = get(APP_SCOPE), logger = exchangeLogger("BingX"), candleCache = get())
     } bind ExchangeAdapter::class
     single<ExchangeAdapter>(named(ExchangeId.INDICES.id)) {
         MarketIndexAdapter(get())
@@ -102,11 +89,14 @@ val appModule = module {
         val key = parameters.get<MarketKey>()
         ChartViewModel(
             key, get(), get(), get(), get(),
-            chartSettings = if (key.exchange == ExchangeId.INDICES) get(named(ExchangeId.INDICES.id)) else get(),
+            chartSettings = when {
+                key.exchange != ExchangeId.INDICES -> get()
+                key.base.startsWith("REF_") -> get(named("reference"))
+                else -> get(named(ExchangeId.INDICES.id))
+            },
             appSettings = get(),
             drawingState = get<ChartBridge>().drawingState,
-            futures = get<ExchangeAdapter>(named(ExchangeId.BINANCE.id)) as? BinanceFuturesData,
-            bingx = if (key.exchange == ExchangeId.BINGX) get<ExchangeAdapter>(named(ExchangeId.BINGX.id)) as? BingxAdapter else null,
+            derivatives = get<ExchangeRegistry>().getOrNull(key.exchange) as? DerivativesData,
         )
     }
 }

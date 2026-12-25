@@ -29,6 +29,18 @@ class IndexPreferencesTest {
     private val trades = ChartSettingsStore(preferences, indices = false)
     private val indices = ChartSettingsStore(preferences, indices = true)
 
+    @Test fun referencesHaveIndependentTimeframesAndIndicators() = runTest {
+        val reference = ChartSettingsStore(preferences, indices = true, reference = true)
+        assertEquals(Timeframe.MN1, reference.settings.first().timeframe)
+        reference.setTimeframe(Timeframe.W1)
+        reference.setLogScale(true)
+        reference.toggleIndicator(requireNotNull(IndicatorCatalogue.find("VOL")))
+        assertTrue(reference.settings.first().indicators.isEmpty())
+        assertEquals(ChartSettings.DEFAULT, trades.settings.first())
+        assertFalse(indices.settings.first().logScale)
+        assertEquals(Timeframe.D1, indices.settings.first().timeframe)
+    }
+
     @Test fun indexSetupSurvivesReopeningWithoutChangingPairs() = runTest {
         assertEquals(ChartSettings.DEFAULT, trades.settings.first())
         assertEquals(Timeframe.D1, indices.settings.first().timeframe)

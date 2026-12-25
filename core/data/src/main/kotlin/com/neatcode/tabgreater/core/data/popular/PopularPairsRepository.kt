@@ -19,10 +19,33 @@ import kotlinx.coroutines.sync.withLock
  *
  * @param clock wall clock in millis, injectable so the 24 h gate is unit testable.
  */
+internal const val MAX_INDEX_DAYS = 0xffff
+
+/** Daily index observations assembled from cached on-device rankings. */
+data class IndexReadings(
+    val samples: List<IndexSample>,
+    val rankingFetchedAtMs: Long?,
+    val latestFromArchive: Boolean = false,
+)
+
+internal fun indexReadings(
+    cached: CachedPopularPairs?,
+    now: Long,
+): IndexReadings {
+    val days = mutableMapOf<Long, IndexSample>()
+    val local = cached?.history.orEmpty().filter { it.fetchedAtMs in 1..now && it.caps.valid }
+    for (sample in local) days[sample.utcDay] = sample
+    val sorted = days.values.sortedBy { it.fetchedAtMs }.takeLast(MAX_INDEX_DAYS)
+    return IndexReadings(
+        samples = sorted,
+        rankingFetchedAtMs = cached?.fetchedAtMs?.takeIf { it in 1..now },
+        latestFromArchive = false,
+    )
+}
+
 class PopularPairsRepository(
     private val cache: PopularPairsCache,
     private val source: PopularPairsSource,
-    private val archive: suspend () -> List<IndexSample> = { emptyList() },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
 
@@ -38,21 +61,30 @@ class PopularPairsRepository(
      */
     suspend fun pairs(): List<String> = current()?.pairs ?: DEFAULT_POPULAR_PAIRS
 
-    suspend fun samples(): List<IndexSample> = indexReadings(current(), archive(), clock()).samples
+    suspend fun samples(): List<IndexSample> = indexReadings(current(), clock()).samples
 
     internal suspend fun savedSamples(): List<IndexSample> =
-        indexReadings(memory ?: cache.read(), archive(), clock()).samples
+        indexReadings(memory ?: cache.read(), clock()).samples
 
     /** Render saved readings before waiting for a refresh, even if another fetch holds the mutex. */
     fun observeIndices(): Flow<IndexReadings> = flow {
-        val past = archive()
-        val saved = indexReadings(memory ?: cache.read(), past, clock())
+        val saved = indexReadings(memory ?: cache.read(), clock())
         if (saved.samples.isNotEmpty()) emit(saved)
         while (true) {
             val ranking = current()
-            emit(indexReadings(ranking, past, clock()))
-            val untilRefresh = (ranking?.fetchedAtMs ?: 0L) + REFRESH_INTERVAL_MS - clock()
-            delay(if (untilRefresh in 1..REFRESH_INTERVAL_MS) untilRefresh else RETRY_AFTER_FAILURE_MS)
+            emit(indexReadings(ranking, clock()))
+            val targetAt = if (ranking != null && isFresh(ranking, clock())) {
+                ranking.fetchedAtMs + REFRESH_INTERVAL_MS
+            } else {
+                clock() + RETRY_AFTER_FAILURE_MS
+            }
+            // Wait in bounded slices against the wall clock so Android Doze pauses do not stretch
+            // a 24 h monotonic delay across multiple days.
+            while (true) {
+                val remaining = targetAt - clock()
+                if (remaining <= 0L) break
+                delay(minOf(remaining, DOZE_WAKE_SLICE_MS))
+            }
         }
     }.distinctUntilChanged()
 
@@ -103,5 +135,8 @@ class PopularPairsRepository(
 
         /** Minimum time between local checks after a failed refresh. */
         const val RETRY_AFTER_FAILURE_MS: Long = 15L * 60 * 1000
+
+        /** Bounded slice for wall-clock checks across Doze pauses. */
+        private const val DOZE_WAKE_SLICE_MS: Long = 15L * 60 * 1000
     }
 }

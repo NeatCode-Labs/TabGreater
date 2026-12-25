@@ -197,6 +197,24 @@ class ChartBridgeTest {
     }
 
     @Test
+    fun `pre epoch history navigation is available only to reference charts`() {
+        val token = bridge.attachHost()
+        val old = -1_325_548_800_000L
+        fun report(key: MarketKey, first: Long) {
+            val generation = bridge.onMarketChanged(ChartTarget(key, Timeframe.D1), token)
+            bridge.handle("""{"action":"historyState","hostGeneration":$token,"targetGeneration":$generation,
+                "payload":{"first":$first,"last":456,"count":23,"more":false,"loading":false,"failed":false}}""", NoReply)
+        }
+        val reference = MarketKey.of(ExchangeId.INDICES, "REF_HOM_SP500", "VALUE")
+        report(BTC_EUR.key, old)
+        assertNull(bridge.history.value)
+        report(reference, Long.MIN_VALUE)
+        assertNull(bridge.history.value)
+        report(reference, old)
+        assertEquals(old, bridge.history.value?.first)
+    }
+
+    @Test
     fun `startup failure guard rejects an obsolete host target or page`() {
         val oldHost = bridge.attachHost()
         val oldTarget = bridge.onMarketChanged(ChartTarget(BTC_EUR.key, Timeframe.H1), oldHost)
@@ -400,6 +418,24 @@ class ChartBridgeTest {
     fun `a failing Room read restores nothing instead of crashing the swap`() = runBlocking {
         drawings.failLoads = true
         assertEquals(emptyList<Drawing>(), decodePayload(bridge.drawingsPayloadFor(BTC_EUR)).drawings)
+    }
+
+    @Test
+    fun `same-host timeframe switch preserves flushed debounced drawings`() = runBlocking {
+        val pageToken = bridge.onPageStarted()
+        val hostToken = bridge.attachHost()
+        val firstTarget = bridge.onMarketChanged(ChartTarget(BTC_EUR.key, Timeframe.H1), hostToken)
+        // Switching timeframe on the same host bumps targetGeneration without calling attachHost().
+        bridge.onMarketChanged(ChartTarget(BTC_EUR.key, Timeframe.H4), hostToken)
+
+        // tg.setMarket flushes the outgoing debounced edit tagged with (hostToken, firstTarget).
+        val flushed = """{"action":"drawingsChanged","hostGeneration":$hostToken,"targetGeneration":$firstTarget,""" +
+            """"payload":{"exchange":"binance","ticker":"BTC/EUR","drawings":[$SEGMENT]}}"""
+        bridge.handle(flushed, NoReply, pageToken)
+
+        val (key, json) = withTimeout(TIMEOUT_MS) { drawings.saved.receive() }
+        assertEquals(BTC_EUR.key, key)
+        assertEquals(listOf("segment"), DrawingsCodec.decode(json).map { it.name })
     }
 
     private fun decodePayload(raw: String): DrawingsPayload =

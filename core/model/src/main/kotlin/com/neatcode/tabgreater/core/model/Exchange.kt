@@ -7,11 +7,7 @@ import kotlinx.serialization.Serializable
 enum class ExchangeId(val id: String, val displayName: String) {
     BINANCE("binance", "Binance"),
     GATE("gate", "Gate.io"),
-    KRAKEN("kraken", "Kraken"),
-    KUCOIN("kucoin", "KuCoin"),
-    MEXC("mexc", "MEXC"),
     HYPERLIQUID("hyperliquid", "Hyperliquid"),
-    BINGX("bingx", "BingX"),
     INDICES("indices", "Market indices");
 
     /**
@@ -23,11 +19,7 @@ enum class ExchangeId(val id: String, val displayName: String) {
         get() = when (this) {
             BINANCE -> "BN"
             GATE -> "GT"
-            KRAKEN -> "KR"
-            KUCOIN -> "KC"
-            MEXC -> "MX"
             HYPERLIQUID -> "HL"
-            BINGX -> "BX"
             INDICES -> "IX"
         }
 

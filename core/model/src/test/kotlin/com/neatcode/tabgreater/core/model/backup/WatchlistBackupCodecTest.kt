@@ -20,7 +20,7 @@ class WatchlistBackupCodecTest {
                     sort = "change",
                     items = listOf(
                         WatchlistBackupItem("binance:BTC/EUR", "#FFFFBF66"),
-                        WatchlistBackupItem("kraken:ETH/EUR"),
+                        WatchlistBackupItem("gate:ETH/EUR"),
                     ),
                 ),
                 WatchlistBackupEntry(name = "Empty"),
@@ -71,11 +71,15 @@ class WatchlistBackupCodecTest {
     }
 
     @Test
-    fun `a newer version fails`() {
-        val json = """{"format":"tabgreater-watchlists","version":2,"exportedAt":0,"watchlists":[]}"""
-        val failure = WatchlistBackupCodec.decode(json).exceptionOrNull()
+    fun `a newer or non-positive version fails`() {
+        val newer = """{"format":"tabgreater-watchlists","version":2,"exportedAt":0,"watchlists":[]}"""
+        val failure = WatchlistBackupCodec.decode(newer).exceptionOrNull()
         assertTrue(failure is BackupFormatException)
         assertTrue(failure!!.message!!.contains("2"))
+        for (bad in listOf(0, -1)) {
+            val json = """{"format":"tabgreater-watchlists","version":$bad,"exportedAt":0,"watchlists":[]}"""
+            assertTrue(WatchlistBackupCodec.decode(json).exceptionOrNull() is BackupFormatException)
+        }
     }
 
     @Test
@@ -90,6 +94,10 @@ class WatchlistBackupCodecTest {
         assertEquals(0xFFFFBF66L, WatchlistBackupCodec.parseArgb("#FFBF66"))
         assertEquals(0xFFFFBF66L, WatchlistBackupCodec.parseArgb("  ffbf66 "))
         assertNull(WatchlistBackupCodec.parseArgb("#FFF"))
+        assertNull(WatchlistBackupCodec.parseArgb("-FFFFF"))
+        assertNull(WatchlistBackupCodec.parseArgb("+FFFFF"))
+        assertNull(WatchlistBackupCodec.parseArgb("#-FFFFFFF"))
+        assertNull(WatchlistBackupCodec.parseArgb("#+FFFFFFF"))
         assertNull(WatchlistBackupCodec.parseArgb("not a colour"))
     }
 

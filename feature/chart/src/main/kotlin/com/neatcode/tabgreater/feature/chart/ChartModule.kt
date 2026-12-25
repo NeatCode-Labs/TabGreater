@@ -17,5 +17,6 @@ import org.koin.dsl.module
 val chartModule = module {
     single { ChartSettingsStore(androidContext()) } bind ChartPreferences::class
     single<ChartPreferences>(named(ExchangeId.INDICES.id)) { ChartSettingsStore(androidContext(), indices = true) }
-    single { ChartBridge(scope = get(APP_SCOPE), registry = get(), markets = get(), drawings = get()) }
+    single<ChartPreferences>(named("reference")) { ChartSettingsStore(androidContext(), reference = true) }
+    single { ChartBridge(scope = get(APP_SCOPE), registry = get(), markets = get(), drawings = get(), archives = getOrNull()) }
 }

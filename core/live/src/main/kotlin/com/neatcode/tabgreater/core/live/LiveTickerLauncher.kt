@@ -14,52 +14,59 @@ import org.koin.core.context.GlobalContext
  * Entry points other modules use to (re)start [LiveTickerService] without knowing its class:
  * app launch, widget placement/removal, boot and package-replaced receivers.
  *
- * Everything is resolved through the global Koin container because the callers are Android
- * components with no injection point of their own.
+ * Stopping never calls `startForegroundService(ACTION_STOP)`: removing the last widget directly
+ * cancels all alarms, cancels the periodic WorkManager safety net, and calls `stopService`.
  */
 object LiveTickerLauncher {
 
     private const val TAG = "LiveLauncher"
 
     /**
-     * Starts the service when at least one widget is placed; otherwise only the 15-minute safety
-     * net is scheduled.
-     *
-     * Safe to call from anywhere and as often as you like — the widget check is async and starting
-     * an already running service just makes it re-evaluate its mode.
+     * Starts the service and schedules the 15-minute WorkManager floor only when at least one
+     * widget is placed; otherwise ensures background alarms/workers are cancelled.
      */
     fun ensureRunning(context: Context) {
         val app = context.applicationContext
-        // Layer 1 of : the floor runs whether or not the service does.
-        scheduleSafetyNet(app)
         val koin = koinOrNull() ?: return
         koin.get<CoroutineScope>(APP_SCOPE).launch {
-            if (shouldRun(koin)) start(app, ACTION_START)
+            if (shouldRun(koin)) {
+                scheduleSafetyNet(app)
+                start(app, ACTION_START)
+            } else {
+                stopAndCancelAll(app)
+            }
         }
     }
 
-    /** Called when widgets are added, removed or reconfigured: starts, re-targets or stops the service. */
+    /** Called when widgets are added, removed or reconfigured: starts, re-targets or stops cleanly. */
     fun onWidgetsChanged(context: Context) {
         val app = context.applicationContext
-        scheduleSafetyNet(app)
         val koin = koinOrNull() ?: return
         koin.get<CoroutineScope>(APP_SCOPE).launch {
-            start(app, if (shouldRun(koin)) ACTION_START else ACTION_STOP)
+            if (shouldRun(koin)) {
+                scheduleSafetyNet(app)
+                start(app, ACTION_START)
+            } else {
+                stopAndCancelAll(app)
+            }
         }
     }
 
     /**
      * Enqueues the periodic [WidgetRefreshWorker]. Idempotent (`KEEP` under a unique name), so
-     * `TabGreaterApp` and every [ensureRunning] caller may call it freely.
+     * callers may invoke it freely whenever widgets are active.
      */
     fun scheduleSafetyNet(context: Context) {
         WidgetRefreshWorker.enqueue(context.applicationContext)
     }
 
-    /**
-     * The service runs whenever a widget is placed — both cadences need it: [WidgetRefresh.LIVE]
-     * for the sockets, the timed ones for the alarm loop and the `SCREEN_ON` catch-up.
-     */
+    private fun stopAndCancelAll(context: Context) {
+        WidgetRefreshWorker.cancel(context)
+        LiveAlarmScheduler(context).cancelAll()
+        runCatching { context.stopService(LiveTickerService.intent(context, ACTION_STOP)) }
+            .onFailure { Log.w(TAG, "stopService failed", it) }
+    }
+
     private suspend fun shouldRun(koin: Koin): Boolean = try {
         koin.widgetRefresher().observeWidgetKeys().first().isNotEmpty()
     } catch (e: Exception) {
@@ -71,9 +78,6 @@ object LiveTickerLauncher {
         try {
             ContextCompat.startForegroundService(context, LiveTickerService.intent(context, action))
         } catch (e: IllegalStateException) {
-            // ForegroundServiceStartNotAllowedException (API 31+) extends IllegalStateException:
-            // the process was in the background without an exemption. The heartbeat alarm, the
-            // next widget tap or the next app launch will get us there instead.
             Log.w(TAG, "foreground start not allowed", e)
         }
     }

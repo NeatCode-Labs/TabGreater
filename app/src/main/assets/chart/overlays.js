@@ -89,6 +89,19 @@
     return text;
   }
 
+  /* Map a level's numeric price through the active Y axis so linear and log scales agree with
+     the printed price label, falling back to pixel interpolation if conversion is unavailable. */
+  function levelY(chart, overlay, value, fallbackY) {
+    if (chart && typeof chart.convertToPixel === 'function' && isFinite(value)) {
+      var paneId = (overlay && overlay.paneId) || 'candle_pane';
+      var pixel = chart.convertToPixel({ value: value }, { paneId: paneId });
+      if (pixel && typeof pixel.y === 'number' && isFinite(pixel.y)) {
+        return pixel.y;
+      }
+    }
+    return fallbackY;
+  }
+
   /* The angle of the segment c0 -> c1, shared by arrow and fibonacciSpiral. */
   function segmentAngle(c0, c1) {
     var flag = c1.x > c0.x ? 0 : 1;
@@ -296,8 +309,9 @@
         var valueDif = Number(points[0].value) - Number(points[1].value);
         var precision = pricePrecision(chart);
         percents.forEach(function (percent) {
-          var y = coordinates[1].y + yDif * percent;
-          var price = levelPrice(chart, Number(points[1].value) + valueDif * percent, precision);
+          var levelValue = Number(points[1].value) + valueDif * percent;
+          var y = levelY(chart, overlay, levelValue, coordinates[1].y + yDif * percent);
+          var price = levelPrice(chart, levelValue, precision);
           lines.push({ coordinates: [{ x: coordinates[0].x, y: y }, { x: coordinates[1].x, y: y }] });
           texts.push({
             x: textX,
@@ -462,8 +476,9 @@
         var textX = coordinates[2].x > coordinates[1].x ? coordinates[1].x : coordinates[2].x;
         var precision = pricePrecision(chart);
         percents.forEach(function (percent) {
-          var y = coordinates[2].y + yDif * percent;
-          var price = levelPrice(chart, Number(points[2].value) + valueDif * percent, precision);
+          var levelValue = Number(points[2].value) + valueDif * percent;
+          var y = levelY(chart, overlay, levelValue, coordinates[2].y + yDif * percent);
+          var price = levelPrice(chart, levelValue, precision);
           fbLines.push({ coordinates: [{ x: coordinates[1].x, y: y }, { x: coordinates[2].x, y: y }] });
           texts.push({
             x: textX,

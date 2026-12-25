@@ -1,11 +1,11 @@
 package com.neatcode.tabgreater.ui.chart
 
 import androidx.compose.runtime.Immutable
-import com.neatcode.tabgreater.core.exchange.bingx.BingxTradingPause
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.feature.chart.ChartSettings
+import java.util.Locale
 
 /**
  * Everything the chart screen draws, already formatted — the composables never see a `Ticker`,
@@ -18,8 +18,7 @@ import com.neatcode.tabgreater.feature.chart.ChartSettings
  * @property isUp direction of the 24 h change; drives the caret and the percentage colour.
  * @property hasTrend `false` while the change is unknown, so no caret is drawn.
  * @property starred the market is in the currently selected watchlist.
- * @property canStar the ★ can actually change something: there is a watchlist, and either the
- *   market is already in it (so the tap un-stars) or the list is still below its item cap.
+ * @property canStar the market can be removed or there is room to add it, including on first use.
  * @property shrinkZeros the global "shrink zeros" setting; every price in the header goes through
  *   `shrunkPrice`, so `0.00001234` reads `0.0₄1234` exactly like the tiles.
  */
@@ -28,7 +27,7 @@ data class ChartUiState(
     val key: MarketKey,
     val market: Market? = null,
     val unavailable: Boolean = false,
-    val exchangeLabel: String = key.exchange.displayName.uppercase(),
+    val exchangeLabel: String = key.exchange.displayName.uppercase(Locale.ROOT),
     val pair: String = key.fallbackLabel,
     val priceText: String = PriceFormat.NO_VALUE,
     val changeText: String = PriceFormat.NO_VALUE,
@@ -43,7 +42,6 @@ data class ChartUiState(
     val canStar: Boolean = false,
     val shrinkZeros: Boolean = true,
     val settings: ChartSettings = ChartSettings.DEFAULT,
-    val tradingPause: BingxTradingPause? = null,
 )
 
 /** One-shot messages the chart screen shows in its snackbar; see `ChartViewModel.toggleStar`. */
@@ -52,6 +50,5 @@ sealed interface ChartEvent {
     /** The ★ could not add the market: the selected watchlist already holds [limit] items. */
     data class WatchlistFull(val limit: Int) : ChartEvent
 
-    /** The ★ could not add the market: there is no watchlist to add it to. */
-    data object NoWatchlist : ChartEvent
+    data object WatchlistUpdateFailed : ChartEvent
 }

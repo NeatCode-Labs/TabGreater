@@ -34,12 +34,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,9 +51,12 @@ import com.neatcode.tabgreater.core.model.IndexSample
 import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.ui.components.TGBottomSheet
+import com.neatcode.tabgreater.ui.settings.openUrl
 import com.neatcode.tabgreater.ui.theme.TG
 import com.neatcode.tabgreater.ui.theme.TGType
 import java.time.Instant
+
+internal const val COINGECKO_URL = "https://www.coingecko.com"
 
 /** The chart remains mounted while its overview is open, including its zoom and live drawing. */
 @Composable
@@ -82,21 +87,35 @@ internal fun IndexChartSummary(
     }
 
     var open by rememberSaveable(index) { mutableStateOf(false) }
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().clickable(role = Role.Button) { open = true }
-            .heightIn(min = 40.dp).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        if (maxWidth / LocalDensity.current.fontScale < 180.dp) {
-            Column {
-                OverviewLabel()
-                Text(stamp, style = TGType.subLabel, color = color)
+    val context = LocalContext.current
+    Column(Modifier.fillMaxWidth()) {
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().clickable(role = Role.Button) { open = true }
+                .heightIn(min = 40.dp).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (maxWidth / LocalDensity.current.fontScale < 180.dp) {
+                Column {
+                    OverviewLabel()
+                    Text(stamp, style = TGType.subLabel, color = color)
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stamp, Modifier.weight(1f), style = TGType.subLabel, color = color)
+                    OverviewLabel()
+                }
             }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(stamp, Modifier.weight(1f), style = TGType.subLabel, color = color)
-                OverviewLabel()
-            }
+        }
+        if (!open) {
+            Text(
+                text = stringResource(R.string.index_source),
+                style = TGType.subLabel.copy(textDecoration = TextDecoration.Underline),
+                color = TG.Accent,
+                modifier = Modifier
+                    .padding(start = 16.dp, end = 8.dp, bottom = 4.dp)
+                    .clickable(role = Role.Button) { context.openUrl(COINGECKO_URL) }
+                    .padding(vertical = 2.dp),
+            )
         }
     }
     if (open) IndexOverviewSheet(index, sample, archive, expired) { open = false }
@@ -155,8 +174,16 @@ private fun IndexOverviewSheet(
                     color = if (archive || expired) TG.Warning else TG.TextSecondary)
             }
             IndexBasket(index, sample.caps)
+            val context = LocalContext.current
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(R.string.index_source), style = TGType.tabActive)
+                Text(
+                    text = stringResource(R.string.index_source),
+                    style = TGType.tabActive.copy(textDecoration = TextDecoration.Underline),
+                    color = TG.Accent,
+                    modifier = Modifier
+                        .clickable(role = Role.Button) { context.openUrl(COINGECKO_URL) }
+                        .padding(vertical = 4.dp),
+                )
                 sample.sourceTimeMs?.let {
                     Text(stringResource(R.string.index_source_updated, sampleTime(it)), style = TGType.subLabel)
                 }

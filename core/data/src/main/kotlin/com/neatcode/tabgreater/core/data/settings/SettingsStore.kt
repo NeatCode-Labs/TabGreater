@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 
@@ -63,10 +64,6 @@ interface AppSettings {
      */
     val watchlistRefreshMs: Flow<Long>
 
-    /** Automatically prepare candle history for followed BingX markets. Default true. */
-    val bingxHistoryEnabled: Flow<Boolean>
-    suspend fun setBingxHistoryEnabled(enabled: Boolean)
-
     suspend fun setSelectedWatchlistId(id: Long)
     suspend fun setShrinkZeros(enabled: Boolean)
     suspend fun setWatchlistRefreshMs(ms: Long)
@@ -90,7 +87,6 @@ class SettingsStore(private val context: Context) : AppSettings {
 
     override val selectedWatchlistId: Flow<Long?> = data.map { it[Keys.SELECTED_WATCHLIST] }
     override val shrinkZeros: Flow<Boolean> = data.map { it[Keys.SHRINK_ZEROS] ?: true }
-    override val bingxHistoryEnabled: Flow<Boolean> = data.map { it[Keys.BINGX_HISTORY_ENABLED] ?: true }
     override val watchlistRefreshMs: Flow<Long> = data.map {
         WatchlistRefreshRates.snap(it[Keys.WATCHLIST_REFRESH_MS] ?: WatchlistRefreshRates.DEFAULT)
     }
@@ -107,15 +103,10 @@ class SettingsStore(private val context: Context) : AppSettings {
         store.edit { it[Keys.WATCHLIST_REFRESH_MS] = WatchlistRefreshRates.snap(ms) }
     }
 
-    override suspend fun setBingxHistoryEnabled(enabled: Boolean) {
-        store.edit { it[Keys.BINGX_HISTORY_ENABLED] = enabled }
-    }
-
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val SELECTED_WATCHLIST = longPreferencesKey("selected_watchlist_id")
         val SHRINK_ZEROS = booleanPreferencesKey("shrink_zeros")
         val WATCHLIST_REFRESH_MS = longPreferencesKey("watchlist_refresh_ms")
-        val BINGX_HISTORY_ENABLED = booleanPreferencesKey("bingx_history_enabled")
     }
 }

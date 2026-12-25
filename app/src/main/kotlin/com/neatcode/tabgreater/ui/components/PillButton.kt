@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.neatcode.tabgreater.R
@@ -52,19 +55,22 @@ fun TGPillButton(
 ) {
     Row(
         modifier = modifier
-            .height(TGDimens.FAB_H_DP.dp)
+            .heightIn(min = TGDimens.FAB_H_DP.dp)
             .widthIn(min = TGDimens.FAB_W_DP.dp)
             .clip(PillShape)
             .background(TG.AccentFill)
-            .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 20.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                if (contentDescription != label) this.contentDescription = contentDescription
+            }
+            .padding(start = 16.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(TopBarIconSize), contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
-                contentDescription = contentDescription,
+                contentDescription = null,
                 tint = TG.Scrim,
                 modifier = Modifier.size(22.dp),
             )

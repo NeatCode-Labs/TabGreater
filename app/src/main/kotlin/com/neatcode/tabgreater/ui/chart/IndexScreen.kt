@@ -1,6 +1,7 @@
 package com.neatcode.tabgreater.ui.chart
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,12 +27,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neatcode.tabgreater.R
 import com.neatcode.tabgreater.core.data.popular.PopularPairsRepository
 import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.PriceFormat
+import com.neatcode.tabgreater.ui.settings.openUrl
 import com.neatcode.tabgreater.ui.theme.TG
 import com.neatcode.tabgreater.ui.theme.TGType
 import kotlinx.coroutines.delay
@@ -122,7 +126,14 @@ internal fun IndexScreen(initial: MarketIndex, onBack: () -> Unit, modifier: Mod
                 if (latest != null) {
                     IndexChartSummary(initial, latest, latest.fetchedAtMs, archive, sharing = false)
                 } else {
-                    Text(stringResource(R.string.index_source), style = TGType.subLabel)
+                    Text(
+                        text = stringResource(R.string.index_source),
+                        style = TGType.subLabel.copy(textDecoration = TextDecoration.Underline),
+                        color = TG.Accent,
+                        modifier = Modifier
+                            .clickable(role = Role.Button) { context.openUrl(COINGECKO_URL) }
+                            .padding(vertical = 4.dp),
+                    )
                 }
             }
         }

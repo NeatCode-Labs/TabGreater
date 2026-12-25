@@ -15,6 +15,7 @@ internal class ArchiveClient(private val exchange: ExchangeId, client: OkHttpCli
     private val http = client.newBuilder().callTimeout(12, TimeUnit.SECONDS).followRedirects(false).build()
 
     // A throttle on the archive host must not stop prices on the live host.
+    @Volatile
     private var retryAt = 0L
 
     suspend fun read(url: String, maxBytes: Int, range: String? = null): ByteArray? {

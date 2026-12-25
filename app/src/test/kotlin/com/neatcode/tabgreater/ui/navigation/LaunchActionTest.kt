@@ -18,7 +18,7 @@ class LaunchActionTest {
     @Test
     fun `a widget link opens its chart over anything else`() {
         assertEquals(LaunchAction.OpenChart(btc), launchAction(btcLink, onGrid))
-        assertEquals(LaunchAction.OpenChart(btc), launchAction(btcLink, onlyChartOf(MarketKey("kraken:ETH/EUR"))))
+        assertEquals(LaunchAction.OpenChart(btc), launchAction(btcLink, onlyChartOf(MarketKey("gate:ETH/EUR"))))
     }
 
     @Test

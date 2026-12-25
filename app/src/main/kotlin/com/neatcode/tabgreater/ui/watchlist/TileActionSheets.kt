@@ -4,13 +4,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -22,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -142,8 +147,10 @@ fun MoveToWatchlistSheet(
     onPick: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val dismiss = rememberSheetDismiss(sheetState)
+    val windowHeight = LocalWindowInfo.current.containerDpSize.height
+    val maxListHeight = if (windowHeight > 0.dp) windowHeight * 0.6f else 420.dp
     TGBottomSheet(
         onDismiss = onDismiss,
         title = stringResource(R.string.sheet_move_title),
@@ -152,17 +159,24 @@ fun MoveToWatchlistSheet(
         if (targets.isEmpty()) {
             TGSheetEmpty(stringResource(R.string.sheet_move_empty))
         } else {
-            targets.forEach { watchlist ->
-                val count = itemCounts[watchlist.id] ?: 0
-                TGSheetOption(
-                    label = watchlist.name,
-                    checked = false,
-                    onClick = { dismiss { onPick(watchlist.id) } },
-                    trailingText = itemCounts[watchlist.id]?.let {
-                        stringResource(R.string.watchlist_fill, it, Limits.MAX_ITEMS_PER_WATCHLIST)
-                    },
-                    enabled = count < Limits.MAX_ITEMS_PER_WATCHLIST,
-                )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxListHeight)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                targets.forEach { watchlist ->
+                    val count = itemCounts[watchlist.id] ?: 0
+                    TGSheetOption(
+                        label = watchlist.name,
+                        checked = false,
+                        onClick = { dismiss { onPick(watchlist.id) } },
+                        trailingText = itemCounts[watchlist.id]?.let {
+                            stringResource(R.string.watchlist_fill, it, Limits.MAX_ITEMS_PER_WATCHLIST)
+                        },
+                        enabled = count < Limits.MAX_ITEMS_PER_WATCHLIST,
+                    )
+                }
             }
         }
     }

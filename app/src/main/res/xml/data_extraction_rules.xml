@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!--
+        Back up only user-authored data (watchlists, chart drawings, preferences and widget
+        configs). Transient caches (popular pairs, WebView data, WorkManager internal DB and
+        downloaded archive caches) are excluded so backups stay small and clean.
+    -->
+    <cloud-backup>
+        <include domain="database" path="tabgreater.db" />
+        <include domain="database" path="tabgreater.db-wal" />
+        <include domain="database" path="tabgreater.db-shm" />
+        <include domain="file" path="datastore/settings.preferences_pb" />
+        <include domain="file" path="datastore/live_settings.preferences_pb" />
+        <include domain="file" path="datastore/chart_settings.preferences_pb" />
+        <include domain="file" path="datastore/widget_configs.preferences_pb" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="database" path="tabgreater.db" />
+        <include domain="database" path="tabgreater.db-wal" />
+        <include domain="database" path="tabgreater.db-shm" />
+        <include domain="file" path="datastore/settings.preferences_pb" />
+        <include domain="file" path="datastore/live_settings.preferences_pb" />
+        <include domain="file" path="datastore/chart_settings.preferences_pb" />
+        <include domain="file" path="datastore/widget_configs.preferences_pb" />
+    </device-transfer>
+</data-extraction-rules>

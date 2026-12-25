@@ -110,12 +110,14 @@ internal val IndicatorSpec.firstResultAt: Int
 
 internal enum class IndexRestriction { VOLUME, RANGE, HISTORY }
 
-internal fun IndexChartSeries.restriction(spec: IndicatorSpec): IndexRestriction? = when {
+internal fun archiveRestriction(spec: IndicatorSpec, snapshots: Boolean): IndexRestriction? = when {
     spec.requiresTrades -> IndexRestriction.VOLUME
-    daily && spec.name in setOf("SAR", "KDJ", "CCI", "DMI") -> IndexRestriction.RANGE
-    points.size < spec.firstResultAt -> IndexRestriction.HISTORY
+    snapshots && spec.name in setOf("SAR", "KDJ", "CCI", "DMI") -> IndexRestriction.RANGE
     else -> null
 }
+
+internal fun IndexChartSeries.restriction(spec: IndicatorSpec) = archiveRestriction(spec, snapshots)
+    ?: IndexRestriction.HISTORY.takeIf { points.size < spec.firstResultAt }
 
 /** Each MA, EMA and RSI window is independent. A missing slow line need not hide a fast one. */
 internal fun IndexChartSeries.effectiveSpec(spec: IndicatorSpec): IndicatorSpec = when (spec.name) {
@@ -126,6 +128,6 @@ internal fun IndexChartSeries.effectiveSpec(spec: IndicatorSpec): IndicatorSpec 
 /** Temporary restrictions must not erase the user's choices when a different interval is opened. */
 internal fun IndexChartSeries.settings(saved: ChartSettings) = saved.copy(
     timeframe = timeframe,
-    candleType = if (daily) CandleType.AREA else saved.candleType,
+    candleType = if (snapshots) CandleType.AREA else saved.candleType,
     indicators = saved.indicators.filter { restriction(it) == null }.map(::effectiveSpec),
 )

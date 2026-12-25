@@ -13,8 +13,8 @@ class TileSortingTest {
     fun `custom follows position then id`() {
         val rows = listOf(
             row("binance:BTC/USDT", id = 7, position = 2),
-            row("kraken:ETH/EUR", id = 3, position = 0),
-            row("kraken:SOL/EUR", id = 9, position = 0),
+            row("gate:ETH/EUR", id = 3, position = 0),
+            row("gate:SOL/EUR", id = 9, position = 0),
         )
         assertEquals(listOf(3L, 9L, 7L), rows.sorted(SortMode.CUSTOM))
     }
@@ -22,7 +22,7 @@ class TileSortingTest {
     @Test
     fun `exchange plus pair orders by exchange name first`() {
         val rows = listOf(
-            row("kraken:AAA/EUR", id = 1),
+            row("gate:AAA/EUR", id = 1),
             row("binance:ZZZ/USDT", id = 2),
             row("binance:AAA/USDT", id = 3),
         )
@@ -32,7 +32,7 @@ class TileSortingTest {
     @Test
     fun `pair plus exchange orders by base then quote then exchange`() {
         val rows = listOf(
-            row("kraken:BTC/EUR", id = 1),
+            row("gate:BTC/EUR", id = 1),
             row("binance:BTC/USDT", id = 2),
             row("binance:ADA/USDT", id = 3),
         )

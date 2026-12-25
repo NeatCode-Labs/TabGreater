@@ -1,8 +1,9 @@
 package com.neatcode.tabgreater.ui.chart
 
+import com.neatcode.tabgreater.core.exchange.DerivativesData
 import com.neatcode.tabgreater.core.exchange.binance.BinanceFuturesData
 import com.neatcode.tabgreater.core.exchange.retryDelayMs
-import com.neatcode.tabgreater.core.model.BinanceFuturesMetrics
+import com.neatcode.tabgreater.core.model.DerivativesMetrics
 import com.neatcode.tabgreater.core.model.BinanceOpenInterest
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
@@ -21,9 +22,13 @@ import kotlinx.coroutines.flow.retryWhen
 internal val Market.isBinancePerpetual: Boolean
     get() = active && exchange == ExchangeId.BINANCE && instrumentKind == InstrumentKind.PERPETUAL
 
+internal val Market.supportsDerivatives: Boolean
+    get() = active && instrumentKind == InstrumentKind.PERPETUAL &&
+        (exchange == ExchangeId.BINANCE || exchange == ExchangeId.GATE)
+
 /** Collected only for the visible perpetual. A diagnostic failure cannot take down trade candles. */
-internal fun observeFuturesMetrics(source: BinanceFuturesData?, market: Market): Flow<BinanceFuturesMetrics> = flow {
-    if (source != null && market.isBinancePerpetual) emitAll(source.watchFuturesMetrics(market))
+internal fun observeFuturesMetrics(source: DerivativesData?, market: Market): Flow<DerivativesMetrics> = flow {
+    if (source != null && market.supportsDerivatives) emitAll(source.watchMetrics(market))
 }.retryWhen { failure, _ ->
     if (failure !is Exception || failure is CancellationException) return@retryWhen false
     delay(maxOf(30_000L, failure.retryDelayMs()))
@@ -32,19 +37,19 @@ internal fun observeFuturesMetrics(source: BinanceFuturesData?, market: Market):
 
 /** Load older OI only as candles are requested, stopping at the venue's rolling 30-day limit. */
 internal fun observeInterestHistory(
-    source: BinanceFuturesData?,
+    source: DerivativesData?,
     market: Market,
     timeframe: Timeframe,
     oldest: Flow<Long?>,
     before: Long? = null,
     clock: () -> Long = System::currentTimeMillis,
 ): Flow<List<BinanceOpenInterest>> = flow {
-    if (source == null || !market.isBinancePerpetual) return@flow
+    if (source == null || !market.supportsDerivatives) return@flow
     val day = Timeframe.D1.millis
     if (before != null && before <= clock() - 29 * day) {
         // Older files hold a day each. Do not fetch a file for every day on the chart.
         val past = try {
-            source.fetchInterestDay(market, timeframe, before)
+            (source as? BinanceFuturesData)?.fetchInterestDay(market, timeframe, before).orEmpty()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -113,10 +118,10 @@ internal fun interestSeries(
     }
 }
 
-internal fun BinanceFuturesMetrics.freshAt(now: Long): BinanceFuturesMetrics {
+internal fun DerivativesMetrics.freshAt(now: Long): DerivativesMetrics {
     val priceFresh = priceTimestamp != null && now - (priceTimestamp ?: 0L) in -60_000L..30_000L
     val current = openInterest?.takeIf { now - it.timestamp in -60_000L..90_000L }
-    return if (priceFresh) copy(openInterest = current) else BinanceFuturesMetrics(openInterest = current)
+    return if (priceFresh) copy(openInterest = current) else DerivativesMetrics(openInterest = current)
 }
 
 internal fun fundingTime(next: Long?, now: Long): String {

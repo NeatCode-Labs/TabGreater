@@ -120,7 +120,11 @@ internal fun TileUiState.sparkColor(): Color = when {
 
 /** Short titles sit next to the chart. A title that needs the whole row starts below it. */
 @Composable
-internal fun HalfWidthTileHeader(tile: TileUiState, contextStyle: TextStyle) {
+internal fun HalfWidthTileHeader(
+    tile: TileUiState,
+    contextStyle: TextStyle,
+    drawSparkline: Boolean = true,
+) {
     Column(Modifier.fillMaxWidth().padding(horizontal = TILE_PADDING_DP.dp)) {
         Layout(
             modifier = Modifier.fillMaxWidth().padding(top = TILE_TOP_DP.dp),
@@ -128,7 +132,8 @@ internal fun HalfWidthTileHeader(tile: TileUiState, contextStyle: TextStyle) {
                 TileExchange(tile)
                 TileTitle(tile)
                 if ((tile.spark?.size ?: 0) >= 2) {
-                    Sparkline(tile.spark, tile.sparkColor())
+                    if (drawSparkline) Sparkline(tile.spark, tile.sparkColor())
+                    else Spacer(Modifier)
                 }
             },
         ) { children, constraints ->

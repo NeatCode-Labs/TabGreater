@@ -1,11 +1,13 @@
 package com.neatcode.tabgreater.ui.watchlist
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Offset
 import com.neatcode.tabgreater.core.model.MarketKey
@@ -41,8 +44,8 @@ class SmallTileRowLayoutTest {
         val short = previewTile().copy(itemId = 11)
         val long = previewTile(up = false).copy(
             itemId = 12,
-            key = MarketKey("kraken:BTC/EUR"),
-            exchangeLabel = "KRAKEN",
+            key = MarketKey("gate:BTC/EUR"),
+            exchangeLabel = "GATE.IO",
             pair = "BTC/USD ≥ 63,330\nEnds 20 Nov 2026 06:00 UTC",
             twoLineLabel = true,
             isEventOutcome = true,
@@ -157,8 +160,8 @@ class SmallTileRowLayoutTest {
             }
         }
 
-        compose.onAllNodesWithText("BTC/EUR").assertCountEquals(1)
-        compose.onNodeWithText("BTC/EUR").performTouchInput { longClick() }
+        compose.onAllNodesWithText("BTC/USDT").assertCountEquals(1)
+        compose.onNodeWithText("BTC/USDT").performTouchInput { longClick() }
         compose.runOnIdle {
             assertEquals(setOf(22L), selectedIds.value)
             assertEquals(0, chartOpens.value)
@@ -328,7 +331,13 @@ class SmallTileRowLayoutTest {
                 itemsIndexed(tiles, key = { _, tile -> tile.itemId }) { index, tile ->
                     val itemModifier = Modifier
                         .fillMaxWidth()
-                        .then(if (reorder.ownsPlacementAnimation) Modifier else Modifier.animateItem())
+                        .animateItem(
+                            placementSpec = if (reorder.ownsPlacementAnimation) null
+                            else spring(
+                                stiffness = Spring.StiffnessMediumLow,
+                                visibilityThreshold = IntOffset.VisibilityThreshold,
+                            ),
+                        )
                     val peer = tiles.getOrNull(if (index % 2 == 0) index + 1 else index - 1)
                     if (peer != null) {
                         SmallTileCell(
@@ -351,15 +360,18 @@ class SmallTileRowLayoutTest {
                         TickerTile(
                             tile = tile,
                             size = com.neatcode.tabgreater.core.model.TileSize.SMALL,
-                            modifier = itemModifier
-                                .reorderable(reorder, tile.itemId, enabled = !isSelecting)
-                                .clickable {
+                            modifier = itemModifier.reorderable(
+                                state = reorder,
+                                itemId = tile.itemId,
+                                enabled = !isSelecting,
+                                onClick = {
                                     when {
                                         reorder.consumeLongPress() -> Unit
                                         isSelecting -> onToggleSelection(tile.itemId)
                                         else -> onOpenChart(tile.key)
                                     }
                                 },
+                            ),
                             selected = tile.itemId in selectedIds,
                             shrinkZeros = false,
                         )

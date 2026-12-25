@@ -23,6 +23,8 @@ data class Ticker(
     val bid: Double? = null,
     val ask: Double? = null,
     val timestamp: Long,
+    val indexPrice: Double? = null,
+    val markPrice: Double? = null,
     /** Quote-only stream frames carry an older last price; they must not renew its freshness. */
     @kotlinx.serialization.Transient val confirmsPrice: Boolean = true,
     /** A venue can keep broadcasting its last price during a trading break. */

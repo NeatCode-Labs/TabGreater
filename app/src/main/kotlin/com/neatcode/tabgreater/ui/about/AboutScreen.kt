@@ -2,11 +2,13 @@ package com.neatcode.tabgreater.ui.about
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -21,13 +23,16 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neatcode.tabgreater.BuildConfig
 import com.neatcode.tabgreater.R
 import com.neatcode.tabgreater.ui.components.TGIconButton
 import com.neatcode.tabgreater.ui.components.TGTopBar
+import com.neatcode.tabgreater.ui.settings.openUrl
 import com.neatcode.tabgreater.ui.theme.TG
 import com.neatcode.tabgreater.ui.theme.TGType
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +72,7 @@ fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = SIDE_MARGIN),
         ) {
             Paragraph(stringResource(R.string.about_version, BuildConfig.VERSION_NAME))
@@ -74,6 +80,14 @@ fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
 
             Section(R.string.about_data_title)
             Paragraph(stringResource(R.string.about_data_body))
+            LinkParagraph(
+                text = stringResource(R.string.about_coingecko_link),
+                onClick = { context.openUrl(COINGECKO_URL) },
+            )
+            LinkParagraph(
+                text = stringResource(R.string.about_bis_attribution),
+                onClick = { context.openUrl(BIS_URL) },
+            )
 
             Section(R.string.about_disclaimer_title)
             Paragraph(stringResource(R.string.about_disclaimer_body))
@@ -126,6 +140,19 @@ private fun Paragraph(text: String) {
     )
 }
 
+@Composable
+private fun LinkParagraph(text: String, onClick: () -> Unit) {
+    Text(
+        text = text,
+        style = TGType.body.copy(textDecoration = TextDecoration.Underline),
+        color = TG.Accent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 6.dp),
+    )
+}
+
 /** Licence text verbatim: monospace so the original line breaks survive. */
 @Composable
 private fun Mono(text: String?) {
@@ -150,12 +177,17 @@ private const val APACHE_ASSET = "chart/vendor/LICENSE"
 private const val NOTICE_ASSET = "chart/vendor/NOTICE"
 private val SIDE_MARGIN = 16.dp
 
-/** Every third-party component that ends up in the APK. */
+private const val COINGECKO_URL = "https://www.coingecko.com"
+private const val BIS_URL = "https://data.bis.org"
+
+/** Every third-party component and attributed public data source shipped or referenced by the APK. */
 private val THIRD_PARTY = listOf(
     "KLineChart 10.0.3 — Apache-2.0 — github.com/klinecharts/KLineChart",
     "KLineChart Pro overlay templates — Apache-2.0 — github.com/klinecharts/pro",
     "Righteous font by Astigmatic — SIL Open Font License 1.1 — fonts.google.com/specimen/Righteous",
-    "Popular pairs and market indices — Powered by CoinGecko — coingecko.com",
+    "Popular pairs and daily market indices — Powered by CoinGecko — coingecko.com",
+    "Official macro series — ECB, Federal Reserve (H.10/H.15), U.S. Treasury (CC0), U.S. EIA (weekly petroleum)",
+    "Effective exchange rates (WS_EER) — Bank for International Settlements (BIS), free of charge at data.bis.org (not affiliated with or endorsed by the BIS)",
     "Kotlin, kotlinx.coroutines, kotlinx.serialization — Apache-2.0 — kotlinlang.org",
     "AndroidX: Jetpack Compose, Material 3, Material Icons, Navigation, Room, DataStore, WorkManager, Glance, WebKit, Core SplashScreen — Apache-2.0 — developer.android.com/jetpack",
     "OkHttp — Apache-2.0 — square.github.io/okhttp",

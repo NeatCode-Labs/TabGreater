@@ -140,9 +140,9 @@ internal fun previewTile(up: Boolean = true, accent: Long? = null): TileUiState 
 } else {
     TileUiState(
         itemId = 2,
-        key = MarketKey("kraken:BTC/EUR"),
-        exchangeLabel = "KRAKEN",
-        pair = "BTC/EUR",
+        key = MarketKey("gate:BTC/USDT"),
+        exchangeLabel = "GATE.IO",
+        pair = "BTC/USDT",
         priceText = PriceFormat.formatPrice(38498.5, 1),
         changeText = PriceFormat.formatChangePct(-0.41),
         absChangeText = "-159.0 (0.41%)",

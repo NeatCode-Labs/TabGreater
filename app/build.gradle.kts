@@ -23,8 +23,8 @@ android {
         applicationId = "com.neatcode.tabgreater"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 19
-        versionName = "1.6.0"
+        versionCode = 20
+        versionName = "1.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -94,7 +94,7 @@ android {
         // USE_EXACT_ALARM is allowed for a sideloaded app; Play policy lint does not apply.
         // The toolchain is locked on purpose; "newer version available" notices are noise.
         disable += setOf("ExactAlarm", "AndroidGradlePluginVersion", "GradleDependency", "NewerVersionAvailable")
-        abortOnError = false
+        abortOnError = true
     }
 }
 

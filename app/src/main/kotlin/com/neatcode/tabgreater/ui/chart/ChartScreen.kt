@@ -49,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,6 +63,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -102,14 +104,15 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neatcode.tabgreater.R
-import com.neatcode.tabgreater.core.model.BinanceFuturesMetrics
-import com.neatcode.tabgreater.core.model.BinanceFuturesPrice
+import com.neatcode.tabgreater.core.model.DerivativesMetrics
 import com.neatcode.tabgreater.core.model.BinanceOpenInterest
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.ui.contextLabel
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.MarketIndex
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.core.model.TGDimens
 import com.neatcode.tabgreater.core.model.Timeframe
@@ -128,16 +131,20 @@ import com.neatcode.tabgreater.ui.components.ExchangeGlyph
 import com.neatcode.tabgreater.ui.components.TGIconButton
 import com.neatcode.tabgreater.ui.components.TGTopBar
 import com.neatcode.tabgreater.ui.icons.TGIcons
-import com.neatcode.tabgreater.ui.settings.BingxHistorySwitch
+import com.neatcode.tabgreater.ui.search.TradFi
+import com.neatcode.tabgreater.core.exchange.reference.Reference
 import com.neatcode.tabgreater.ui.theme.TG
 import com.neatcode.tabgreater.ui.theme.TGType
 import com.neatcode.tabgreater.ui.watchlist.shrunkPrice
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.ZoneId
@@ -197,9 +204,21 @@ fun ChartScreen(
         IndexScreen(index, onBack, modifier, debuggable)
         return
     }
+    if (key == Reference.BroadDollar.key) {
+        ReferenceScreen(Reference.BroadDollar, onBack, modifier, debuggable)
+        return
+    }
+    if (key == Reference.BisDollar.key) {
+        ReferenceScreen(Reference.BisDollar, onBack, modifier, debuggable)
+        return
+    }
     val viewModel: ChartViewModel = koinViewModel { parametersOf(key) }
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    MarketChart(viewModel, state, onBack, modifier, debuggable)
+    // Collect only structural state at the root so high-frequency live price ticks recompose
+    // only the header/stats quote sub-scopes instead of ChartView and the whole screen.
+    val structuralState by remember(viewModel) {
+        viewModel.state.map { it.withoutLiveQuote() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = ChartUiState(key = key))
+    MarketChart(viewModel, structuralState, onBack, modifier, debuggable, liveQuoteFlow = viewModel.state)
 }
 
 /** One chart host, editing session, share action and toolbar for pairs and sampled indices. */
@@ -214,6 +233,8 @@ internal fun MarketChart(
     periods: List<Timeframe> = ChartPeriods.toolbarOrder,
     indexRanges: List<IndexChartSeries> = emptyList(),
     onIndexRange: (Long?) -> Unit = {},
+    referenceInfo: (() -> Unit)? = null,
+    liveQuoteFlow: StateFlow<ChartUiState>? = null,
     indexSummary: (@Composable (sharing: Boolean) -> Unit)? = null,
 ) {
     val key = state.key
@@ -223,17 +244,34 @@ internal fun MarketChart(
     val availability by bridge.availability.collectAsStateWithLifecycle()
     val autoScale by bridge.autoScale.collectAsStateWithLifecycle()
     val chartHistory by bridge.history.collectAsStateWithLifecycle()
-    val perpetual = state.market?.takeIf { it.isBinancePerpetual }
-    var selectedBasis by rememberSaveable(key.value) { mutableStateOf<BinanceFuturesPrice?>(null) }
+    val perpetual = state.market?.takeIf { it.supportsDerivatives }
+    var userBasis by rememberSaveable(key.value) { mutableStateOf<PriceBasis?>(null) }
     var showInterest by rememberSaveable(key.value) { mutableStateOf(false) }
     var futuresExpanded by rememberSaveable(key.value) { mutableStateOf(false) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
-    val source = selectedBasis.takeIf { perpetual != null }
+    val defaultBasis = if (perpetual?.tradingSchedule == MarketHours.TRADFI_SESSION) {
+        PriceBasis.INDEX
+    } else {
+        PriceBasis.LAST
+    }
+    val activeBasis = if (perpetual != null) (userBasis ?: defaultBasis) else PriceBasis.LAST
+    val source = activeBasis.takeIf { it != PriceBasis.LAST }
     val active = state.market?.takeIf { it.active }
     var dated by remember(active?.key, source) { mutableStateOf<HistoryWindow?>(null) }
     val window = dated
-    val timeframe = window?.target?.timeframe ?: state.settings.timeframe
-    val chartTarget = window?.target ?: active?.let { ChartTarget(it.key, timeframe, source) }
+    val marketReference = TradFi.entry(key)?.reference?.takeIf {
+        (source == null || source == PriceBasis.INDEX) && window == null
+    }
+    val preferred = state.settings.timeframe
+    val idle = !drawingState.drawing && drawingState.editingPoint < 0
+    val timeframe = window?.target?.timeframe ?: preferred
+    val archive = marketReference?.takeIf { it.supports(timeframe) }
+    // Live pairs and clean official public macro archives (ECB, Fed, Treasury, EIA, BIS) all allow
+    // chart image export.
+    val canExport = true
+    val chartTarget = window?.target ?: active?.let {
+        ChartTarget(it.key, timeframe, source)
+    }
     var chooseDate by remember(chartTarget) { mutableStateOf(false) }
     var request by remember(chartTarget) { mutableStateOf<HistoryRequest?>(null) }
     var missing by remember(chartTarget) { mutableStateOf<HistoryRequest?>(null) }
@@ -247,7 +285,7 @@ internal fun MarketChart(
     val needsMetrics = window == null && ((futuresExpanded && !fullscreen) || showInterest)
     val metrics = if (perpetual == null || !needsMetrics) null else androidx.compose.runtime.key(key) {
         remember(viewModel, perpetual) { viewModel.futuresMetrics(perpetual) }
-            .collectAsStateWithLifecycle(initialValue = BinanceFuturesMetrics()).value
+            .collectAsStateWithLifecycle(initialValue = DerivativesMetrics()).value
     }
     val history: List<BinanceOpenInterest>? = if (!showInterest || perpetual == null ||
         (availability as? ChartAvailability.Ready)?.target != chartTarget) null else
@@ -265,19 +303,6 @@ internal fun MarketChart(
         is ChartAvailability.Loading -> if (current.target == chartTarget) current else ChartAvailability.Loading(chartTarget)
     }
     val chartReady = chartAvailability is ChartAvailability.Ready && chartTarget != null
-    val requestedIntervalCached = if (key.exchange == ExchangeId.BINGX && window == null) {
-        androidx.compose.runtime.key(chartTarget) {
-            remember(viewModel, timeframe) { viewModel.cachedHistory(timeframe) }
-                ?.collectAsStateWithLifecycle(initialValue = null)?.value
-        }
-    } else null
-    val cached = requestedIntervalCached == true
-    val bingxHistoryEnabled = if (
-        requestedIntervalCached == false &&
-        (chartAvailability as? ChartAvailability.Unavailable)?.failureKind == ExchangeFailureKind.MARKET_PAUSED
-    ) {
-        viewModel.bingxHistoryEnabledWhileFollowed.collectAsStateWithLifecycle(initialValue = null).value
-    } else null
     val context = LocalContext.current
     val resources = LocalResources.current
 
@@ -304,10 +329,6 @@ internal fun MarketChart(
             snackbarHostState.showSnackbar(resources.getString(R.string.chart_interest_unavailable))
         }
     }
-    val idle = !drawingState.drawing && drawingState.editingPoint < 0
-    val sessionRefresh = rememberSessionRefresh(
-        chartTarget, state.tradingPause != null, chartReady, idle && window == null,
-    )
     val canChooseDate = indexSeries == null && timeframe.millis < Timeframe.D1.millis
     val selectTimeframe: (Timeframe) -> Unit = { next ->
         val before = window?.target?.before
@@ -319,7 +340,7 @@ internal fun MarketChart(
             else -> {
                 request = null
                 dated = null
-                viewModel.setTimeframe(next)
+                if (next != state.settings.timeframe) viewModel.setTimeframe(next)
             }
         }
     }
@@ -346,9 +367,7 @@ internal fun MarketChart(
             throw e
         } catch (e: Exception) {
             request = null
-            val message = if (e is com.neatcode.tabgreater.core.exchange.kraken.InsufficientChartSpace)
-                R.string.chart_archive_space else R.string.chart_history_unavailable
-            scope.launch { snackbarHostState.showSnackbar(resources.getString(message)) }
+            scope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.chart_history_unavailable)) }
             return@LaunchedEffect
         }
         if (loaded == null) {
@@ -421,7 +440,7 @@ internal fun MarketChart(
     }
 
     fun exportChart(action: ChartImageAction) {
-        if (sharing || !chartReady || key.exchange == ExchangeId.BINGX) return
+        if (sharing || !chartReady || !canExport) return
         val bounds = captureBounds[0]
         val host = activity
         if (bounds == null || host == null) {
@@ -491,6 +510,12 @@ internal fun MarketChart(
     BackHandler(enabled = window != null || request != null) {
         if (request != null) request = null else dated = null
     }
+    val leaveChart: () -> Unit = {
+        when {
+            window != null -> dated = null
+            else -> onBack()
+        }
+    }
     BackHandler(enabled = fullscreen) { fullscreen = false }
     // Composed after the fullscreen handler so it wins: Back first drops the tool being placed or
     // the selection, and only then leaves fullscreen or the screen.
@@ -532,20 +557,34 @@ internal fun MarketChart(
         val sheetForFutures = splitPrice || compactHeader && (headerWidth < 540.dp ||
             maxHeight - with(density) { statusBarPx.toDp() } < 300.dp || density.fontScale > 1.1f)
         val futuresControl: (@Composable () -> Unit)? = if (perpetual == null) null else {
-            { FuturesDisclosure(source, futuresExpanded) { futuresExpanded = !futuresExpanded } }
+            { FuturesDisclosure(activeBasis, futuresExpanded) { futuresExpanded = !futuresExpanded } }
         }
 
         Column(Modifier.fillMaxSize()) {
             // The app bar row stays out of the shared picture — a back arrow and a ★ belong to
             // the screen — unless the statistics have been folded into it (compact header).
             if (!fullscreen && !compactHeader) {
-                ChartHeader(
-                    state = datedHeader,
-                    compactStats = false,
-                    showPrice = !splitPrice,
-                    onBack = { if (window != null) dated = null else onBack() },
-                    onToggleStar = viewModel::toggleStar,
-                )
+                if (window != null) {
+                    ChartHeader(
+                        state = datedHeader,
+                        compactStats = false,
+                        showPrice = !splitPrice,
+                        onBack = leaveChart,
+                        onToggleStar = viewModel::toggleStar,
+                        referenceInfo = referenceInfo,
+                    )
+                } else {
+                    LiveQuoteScope(liveQuoteFlow, state) { liveState ->
+                        ChartHeader(
+                            state = liveState,
+                            compactStats = false,
+                            showPrice = !splitPrice,
+                            onBack = leaveChart,
+                            onToggleStar = viewModel::toggleStar,
+                            referenceInfo = referenceInfo,
+                        )
+                    }
+                }
             }
             // Statistics + canvas: the region "Share chart" captures.
             Column(
@@ -590,17 +629,19 @@ internal fun MarketChart(
                             if (scalesInSummary && !sharing) scales(Modifier.padding(end = 12.dp))
                         }
                     } else if (compactHeader) {
-                        ChartHeader(
-                            state = state,
-                            compactStats = true,
-                            onBack = onBack,
-                            onToggleStar = viewModel::toggleStar,
-                            futuresControl = futuresControl,
-                            showExtremes = headerWidth / density.fontScale >= 580.dp,
-                            showChange = headerWidth / density.fontScale >= 410.dp,
-                        )
+                        LiveQuoteScope(liveQuoteFlow, state) { liveState ->
+                            ChartHeader(
+                                state = liveState,
+                                compactStats = true,
+                                onBack = leaveChart,
+                                onToggleStar = viewModel::toggleStar,
+                                futuresControl = futuresControl,
+                                showExtremes = headerWidth / density.fontScale >= 580.dp,
+                                showChange = headerWidth / density.fontScale >= 410.dp,
+                            )
+                        }
                     } else {
-                        state.market?.takeIf { it.exchange == ExchangeId.HYPERLIQUID || it.exchange == ExchangeId.BINGX }?.let { market ->
+                        state.market?.takeIf { it.exchange == ExchangeId.HYPERLIQUID }?.let { market ->
                             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                                 if (market.instrumentKind == InstrumentKind.OUTCOME) {
                                     Text(state.pair, style = TGType.pair, maxLines = 4, overflow = TextOverflow.Ellipsis)
@@ -608,38 +649,48 @@ internal fun MarketChart(
                                 Text(market.contextLabel(), style = TGType.subLabel)
                             }
                         }
-                        ChartStats(state, splitPrice, futuresControl)
+                        LiveQuoteScope(liveQuoteFlow, state) { liveState ->
+                            ChartStats(liveState, splitPrice, futuresControl)
+                        }
                     }
                     if (futuresExpanded && perpetual != null && metrics != null) {
-                        FuturesPanel(
-                            market = perpetual, last = state.priceText, metrics = metrics, timeframe = timeframe,
-                            selected = source, onSelect = { selectedBasis = it },
-                            interest = showInterest, historyLoaded = history?.isNotEmpty(),
-                            onInterest = { showInterest = it }, compact = compactHeader && !sheetForFutures,
-                            dismissSheet = if (sheetForFutures) ({ futuresExpanded = false }) else null,
-                        )
+                        LiveQuoteScope(liveQuoteFlow, state) { liveState ->
+                            FuturesPanel(
+                                market = perpetual, last = liveState.priceText, metrics = metrics, timeframe = timeframe,
+                                selected = activeBasis, onSelect = { userBasis = it },
+                                interest = showInterest, historyLoaded = history?.isNotEmpty(),
+                                onInterest = { showInterest = it }, compact = compactHeader && !sheetForFutures,
+                                dismissSheet = if (sheetForFutures) ({ futuresExpanded = false }) else null,
+                            )
+                        }
+                    }
+                }
+                if (!fullscreen) {
+                    if (archive != null && !sharing && chartReady) {
+                        ArchiveCaption(archive, chartHistory, state.exchangeLabel) {
+                            if (idle) ChartWebViewCache.manualRetry(bridge)
+                        }
                     }
                     HorizontalDivider(thickness = 1.dp, color = TG.Outline)
                 }
 
-                if (chartReady && (state.tradingPause != null || cached)) {
-                    HistorySourceLabel(chartHistory?.last, paused = state.tradingPause != null)
-                }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val canvasHeight = maxHeight
                     val market = state.market
+                    val activeIndicators = remember(state.settings.indicators, source) {
+                        state.settings.indicators.filter { source == null || !it.requiresTrades }
+                    }
                     if (market != null && market.active) {
                         ChartView(
                             market = market,
                             timeframe = timeframe,
                             indexSeries = indexSeries,
-                            indicators = state.settings.indicators.filter { source == null || !it.requiresTrades },
+                            indicators = activeIndicators,
                             priceSource = source,
                             interest = interest,
                             candleType = state.settings.candleType,
                             logScale = state.settings.logScale,
                             autoScaleTick = autoScaleTick,
-                            sessionRefresh = sessionRefresh,
                             historyTarget = historyTarget,
                             window = window,
                             onHistoryHandled = { historyTarget = null },
@@ -658,16 +709,12 @@ internal fun MarketChart(
                         if (!chartReady) {
                             ChartAvailabilityPanel(
                                 state = chartAvailability,
-                                scheduledOpen = state.tradingPause?.takeIf { it.scheduled }?.retryAt,
-                                bingxHistoryEnabled = bingxHistoryEnabled,
-                                onBingxHistoryChange = viewModel::setBingxHistoryEnabled,
-                                availableInterval = { viewModel.availableInterval(timeframe) },
-                                onInterval = selectTimeframe,
                                 onRetry = {
                                     com.neatcode.tabgreater.core.exchange.ExchangeRequests.retry(market.key.exchange)
                                     ChartWebViewCache.manualRetry(bridge)
                                 },
-                                modifier = Modifier.align(Alignment.Center),
+                                modifier = Modifier.align(Alignment.Center)
+                                    .padding(bottom = if (fullscreen) FullscreenToolbarHeight else 0.dp),
                             )
                         }
                     } else if (state.unavailable) {
@@ -713,21 +760,22 @@ internal fun MarketChart(
                     }
                     if (!scalesInSummary && !scalesInToolbar && !sharing) {
                         scales(Modifier.align(Alignment.BottomEnd)
-                            .padding(end = 8.dp, bottom = if (fullscreen) FullscreenToolbarHeight + ScaleInset else ScaleInset))
+                            .padding(end = 12.dp, bottom = if (fullscreen) FullscreenToolbarHeight + ScaleInset else ScaleInset))
                     }
 
                     if (fullscreen) {
                         ChartToolbar(
                             timeframe = timeframe,
                             periods = periods,
-                            snapshots = indexSeries?.daily == true,
+                            snapshots = indexSeries?.snapshots == true,
                             chartReady = chartReady,
+                            timeframeEnabled = chartReady,
                             fullscreen = true,
                             height = FullscreenToolbarHeight,
                             scales = scales.takeIf { scalesInToolbar },
                             chipScroll = fullscreenScroll,
                             onTimeframe = selectTimeframe,
-                            onShare = if (key.exchange == ExchangeId.BINGX) null else ({ if (!sharing) sheet = ChartSheet.IMAGE }),
+                            onShare = if (!canExport) null else ({ if (!sharing) sheet = ChartSheet.IMAGE }),
                             onDraw = { sheet = ChartSheet.DRAWING },
                             onRepeatTool = repeatTool,
                             drawingsHidden = !state.settings.drawingsVisible,
@@ -761,13 +809,14 @@ internal fun MarketChart(
                 ChartToolbar(
                     timeframe = timeframe,
                     periods = periods,
-                    snapshots = indexSeries?.daily == true,
+                    snapshots = indexSeries?.snapshots == true,
                     chartReady = chartReady,
+                    timeframeEnabled = chartReady,
                     fullscreen = false,
                     height = ToolbarHeight,
                     chipScroll = chipScroll,
                     onTimeframe = selectTimeframe,
-                    onShare = if (key.exchange == ExchangeId.BINGX) null else ({ if (!sharing) sheet = ChartSheet.IMAGE }),
+                    onShare = if (!canExport) null else ({ if (!sharing) sheet = ChartSheet.IMAGE }),
                     onDraw = { sheet = ChartSheet.DRAWING },
                     onRepeatTool = repeatTool,
                     drawingsHidden = !state.settings.drawingsVisible,
@@ -842,62 +891,40 @@ internal fun MarketChart(
     }
 }
 
-private fun chartLocalTime(timestamp: Long): String =
-    DateTimeFormatter.ofPattern("d MMM HH:mm z", Locale.US)
-        .withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(timestamp))
-
-/** An already rendered paused chart has no pending JS retry. Reload once on confirmed opening. */
-@Composable
-internal fun rememberSessionRefresh(
-    target: ChartTarget?, paused: Boolean, ready: Boolean, idle: Boolean,
-): Int {
-    if (target?.market?.exchange != ExchangeId.BINGX) return 0
-    var pending by remember(target) { mutableStateOf(false) }
-    var tick by remember(target) { mutableIntStateOf(0) }
-    LaunchedEffect(target, paused, ready, idle) {
-        if (paused && ready) pending = true
-        if (!paused && pending && ready && idle) {
-            pending = false
-            tick++
-        }
-    }
-    return tick
-}
-
-@Composable
-internal fun HistorySourceLabel(lastOpenTime: Long?, paused: Boolean) {
-    val time = remember(lastOpenTime) { lastOpenTime?.takeIf { it > 0 }?.let(::chartLocalTime) }
-    Text(
-        text = when {
-            paused && time != null -> stringResource(R.string.bingx_paused_last_bar, time)
-            paused -> stringResource(R.string.bingx_paused_history)
-            time != null -> stringResource(R.string.bingx_cached_last_bar, time)
-            else -> stringResource(R.string.bingx_cached_history)
-        },
-        style = TGType.subLabel,
-        color = TG.Warning,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-    )
-}
-
 @Composable
 internal fun ChartAvailabilityPanel(
     state: ChartAvailability,
-    availableInterval: () -> Timeframe?,
-    onInterval: (Timeframe) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
-    scheduledOpen: Long? = null,
-    bingxHistoryEnabled: Boolean? = null,
-    onBingxHistoryChange: (Boolean) -> Unit = {},
 ) {
+    val failure = state as? ChartAvailability.Unavailable
+    val limited = failure?.failureKind == ExchangeFailureKind.RATE_LIMITED ||
+        failure?.failureKind == ExchangeFailureKind.DEFERRED
+    val paused = failure?.failureKind == ExchangeFailureKind.MARKET_PAUSED
+    val automaticRetryAt = failure?.automaticRetryAtElapsed
+    val deadline = remember(failure) {
+        when {
+            failure == null -> 0L
+            automaticRetryAt != null -> automaticRetryAt
+            limited || paused -> SystemClock.elapsedRealtime() + failure.retryAfterMs
+            else -> 0L
+        }
+    }
+    fun secondsLeft() = ((deadline - SystemClock.elapsedRealtime() + 999) / 1_000).coerceAtLeast(0).toInt()
+    var seconds by remember(deadline) { mutableIntStateOf(secondsLeft()) }
+    LaunchedEffect(deadline) {
+        while (seconds > 0) {
+            delay(1_000)
+            seconds = secondsLeft()
+        }
+    }
     val messageRes = when (state) {
         is ChartAvailability.Loading -> R.string.chart_loading
         is ChartAvailability.Ready -> return
         is ChartAvailability.Unsupported -> R.string.chart_renderer_unsupported
         is ChartAvailability.Unavailable -> when (state.failureKind) {
             ExchangeFailureKind.RATE_LIMITED, ExchangeFailureKind.DEFERRED -> R.string.chart_data_rate_limited
-            ExchangeFailureKind.MARKET_PAUSED -> R.string.bingx_market_paused
+            ExchangeFailureKind.MARKET_PAUSED -> R.string.price_status_issue_paused
             ExchangeFailureKind.INVALID_MARKET -> R.string.chart_data_market_unavailable
             null -> R.string.chart_renderer_unavailable
             else -> R.string.chart_data_unavailable
@@ -914,75 +941,12 @@ internal fun ChartAvailabilityPanel(
             modifier = Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (state is ChartAvailability.Unavailable && state.target.market.exchange == ExchangeId.BINGX &&
-                messageRes == R.string.chart_data_rate_limited && state.retryAfterMs > 0
-            ) {
-                val deadline = remember(state) { SystemClock.elapsedRealtime() + state.retryAfterMs }
-                var seconds by remember(state) { mutableIntStateOf(((state.retryAfterMs + 999) / 1000).toInt()) }
-                LaunchedEffect(deadline) {
-                    while (seconds > 0) {
-                        delay(1_000)
-                        seconds = ((deadline - SystemClock.elapsedRealtime() + 999) / 1_000).coerceAtLeast(0).toInt()
-                    }
-                }
-                if (seconds > 0) {
-                    Text(stringResource(R.string.bingx_history_wait, seconds / 60, seconds % 60), style = TGType.body)
-                    availableInterval()?.let { interval ->
-                        TextButton(onClick = { onInterval(interval) }) {
-                            Text(stringResource(R.string.bingx_recent_chart, interval.label), color = TG.Accent)
-                        }
-                    }
-                    return@Column
-                }
+            val message = when {
+                automaticRetryAt != null && !limited -> stringResource(R.string.chart_data_auto_retry)
+                else -> stringResource(messageRes)
             }
-            if (state is ChartAvailability.Unavailable && state.failureKind == ExchangeFailureKind.MARKET_PAUSED) {
-                Text(stringResource(R.string.bingx_market_paused, state.target.timeframe.label), style = TGType.body)
-                if (state.target.market.exchange == ExchangeId.BINGX && bingxHistoryEnabled != null) {
-                    BingxHistorySwitch(
-                        enabled = bingxHistoryEnabled,
-                        description = stringResource(
-                            if (bingxHistoryEnabled) R.string.bingx_history_download_paused_on
-                            else R.string.bingx_history_download_paused_off,
-                        ),
-                        onEnabledChange = onBingxHistoryChange,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-                val wait = remember(state, scheduledOpen) {
-                    scheduledOpen?.let { it - System.currentTimeMillis() } ?: state.retryAfterMs
-                }
-                var waiting by remember(state, scheduledOpen) { mutableStateOf(wait > 0) }
-                LaunchedEffect(state, scheduledOpen) {
-                    delay(wait.coerceAtLeast(0L))
-                    waiting = false
-                }
-                if (scheduledOpen != null && waiting) {
-                    Text(
-                        stringResource(R.string.bingx_expected_open, chartLocalTime(scheduledOpen)),
-                        style = TGType.subLabel, color = TG.Warning,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-                availableInterval()?.let { interval ->
-                    TextButton(onClick = { onInterval(interval) }) {
-                        Text(stringResource(R.string.bingx_open_history, interval.label), color = TG.Accent)
-                    }
-                }
-                // The chart already retries at the provider's session boundary.
-                if (waiting) return@Column
-            } else {
-                Text(text = stringResource(messageRes), style = TGType.body)
-                if (state is ChartAvailability.Unavailable && state.target.market.exchange == ExchangeId.BINGX &&
-                    state.failureKind == ExchangeFailureKind.TRANSIENT
-                ) {
-                    availableInterval()?.let { interval ->
-                        TextButton(onClick = { onInterval(interval) }) {
-                            Text(stringResource(R.string.bingx_open_history, interval.label), color = TG.Accent)
-                        }
-                    }
-                }
-            }
-            if (state is ChartAvailability.Unavailable) {
+            Text(message, style = TGType.body)
+            if (failure != null && automaticRetryAt == null && seconds == 0) {
                 TextButton(onClick = onRetry) {
                     Text(text = stringResource(R.string.chart_retry), color = TG.Accent)
                 }
@@ -994,7 +958,7 @@ internal fun ChartAvailabilityPanel(
 /** The snackbar text for a one-shot [ChartEvent]. */
 internal fun Context.describe(event: ChartEvent): String = when (event) {
     is ChartEvent.WatchlistFull -> getString(R.string.chart_star_list_full, event.limit)
-    ChartEvent.NoWatchlist -> getString(R.string.chart_star_no_list)
+    ChartEvent.WatchlistUpdateFailed -> getString(R.string.chart_star_update_failed)
 }
 
 /**
@@ -1076,6 +1040,7 @@ internal fun ChartHeader(
     showExtremes: Boolean = true,
     showChange: Boolean = true,
     showPrice: Boolean = true,
+    referenceInfo: (() -> Unit)? = null,
 ) {
     val trend = if (state.isUp) TG.Up else TG.Down
     val tight = !compactStats && LocalDensity.current.fontScale > 1.1f
@@ -1096,7 +1061,7 @@ internal fun ChartHeader(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(text = state.exchangeLabel, style = TGType.exchange, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                ExchangeGlyph(state.key.exchange, size = 10.dp)
+                if (referenceInfo == null) ExchangeGlyph(state.key.exchange, size = 10.dp)
             }
             Spacer(Modifier.height(2.dp))
             val label = if (!compactStats && state.market?.instrumentKind == InstrumentKind.OUTCOME) {
@@ -1136,7 +1101,11 @@ internal fun ChartHeader(
             futuresControl()
         }
         Spacer(Modifier.width(actionGap))
-        TGIconButton(
+        if (referenceInfo != null) TGIconButton(
+            imageVector = Icons.Outlined.Info,
+            contentDescription = stringResource(R.string.reference_about),
+            onClick = referenceInfo,
+        ) else TGIconButton(
             imageVector = if (state.starred) TGIcons.Star else TGIcons.StarOutline,
             contentDescription = stringResource(
                 if (state.starred) R.string.cd_chart_unstar else R.string.cd_chart_star,
@@ -1312,11 +1281,12 @@ private fun ScalePill(label: String, active: Boolean, enabled: Boolean, modifier
 
 /** Bottom toolbar: scrolling timeframe chips · share · draw · candle type · indicators · fullscreen. */
 @Composable
-private fun ChartToolbar(
+internal fun ChartToolbar(
     timeframe: Timeframe,
     periods: List<Timeframe>,
     snapshots: Boolean,
     chartReady: Boolean,
+    timeframeEnabled: Boolean,
     fullscreen: Boolean,
     height: Dp,
     chipScroll: LazyListState,
@@ -1339,7 +1309,7 @@ private fun ChartToolbar(
             .height(height),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TimeframeStrip(timeframe, chartReady, chipScroll, onTimeframe, Modifier.weight(1f).fillMaxHeight(), periods)
+        TimeframeStrip(timeframe, timeframeEnabled, chipScroll, onTimeframe, Modifier.weight(1f).fillMaxHeight(), periods)
         scales?.invoke(Modifier.padding(end = 12.dp))
         VerticalDivider(
             modifier = Modifier.height(height - 16.dp),
@@ -1498,6 +1468,32 @@ private fun ToolbarAction(
             )
         }
     }
+}
+
+private fun ChartUiState.withoutLiveQuote(): ChartUiState = copy(
+    priceText = PriceFormat.NO_VALUE,
+    changeText = PriceFormat.NO_VALUE,
+    isUp = true,
+    hasTrend = false,
+    askText = PriceFormat.NO_VALUE,
+    bidText = PriceFormat.NO_VALUE,
+    highText = PriceFormat.NO_VALUE,
+    lowText = PriceFormat.NO_VALUE,
+    volumeText = PriceFormat.NO_VALUE,
+)
+
+@Composable
+private fun LiveQuoteScope(
+    liveQuoteFlow: StateFlow<ChartUiState>?,
+    fallback: ChartUiState,
+    content: @Composable (ChartUiState) -> Unit,
+) {
+    val state = if (liveQuoteFlow != null) {
+        liveQuoteFlow.collectAsStateWithLifecycle().value
+    } else {
+        fallback
+    }
+    content(state)
 }
 
 private val BadgeSize = 6.dp

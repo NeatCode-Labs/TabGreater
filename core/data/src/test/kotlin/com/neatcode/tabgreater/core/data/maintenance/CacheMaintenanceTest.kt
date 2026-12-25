@@ -30,23 +30,6 @@ class CacheMaintenanceTest {
     private val snapshotDao = FakeTickerSnapshotDao()
 
     @Test
-    fun `private candles survive a pin and are pruned after the last reference is removed`() = runTest {
-        val privateDao = FakeCandleDao()
-        val pinned = MarketKey("bingx:PERP_DXY/USDT")
-        val removed = MarketKey("bingx:PERP_DJI/USDT")
-        repository.ensureDefault()
-        privateDao.upsertAll(listOf(candleEntity(pinned.value, 1L), candleEntity(removed.value, 1L)))
-        val pins = MutableStateFlow(setOf(pinned))
-        val cleanup = CacheMaintenance(repository, candleDao, snapshotDao, backgroundScope,
-            extraKeys = pins, bingxDao = privateDao)
-        cleanup.pruneOnce()
-        assertEquals(listOf(pinned.value), privateDao.distinctKeys())
-        pins.value = emptySet()
-        cleanup.pruneOnce()
-        assertTrue(privateDao.distinctKeys().isEmpty())
-    }
-
-    @Test
     fun `the first run drops caches nothing references any more`() = runTest {
         val main = repository.ensureDefault()
         repository.addItems(main, listOf(key(BTC)))
@@ -203,9 +186,9 @@ class CacheMaintenanceTest {
         const val DEBOUNCE = 30_000L
         const val BTC = "binance:BTC/EUR"
         const val ETH = "binance:ETH/EUR"
-        const val ORPHAN = "kraken:DOGE/EUR"
+        const val ORPHAN = "gate:DOGE/USDT"
 
         /** On a home-screen widget, in no watchlist. */
-        const val WIDGET = "kraken:ETH/EUR"
+        const val WIDGET = "gate:ETH/USDT"
     }
 }

@@ -38,6 +38,8 @@ internal class WidgetConfigColors(dark: Boolean) {
     val AccentFill = Color(if (dark) TGColors.ACCENT else TGLightColors.ACCENT_FILL)
     val Scrim = Color(if (dark) TGColors.SCRIM else TGLightColors.SCRIM)
     val Down = Color(if (dark) TGColors.DOWN else TGLightColors.DOWN)
+    val CheckerDark = Color(TGColors.CHIP_FILL)
+    val CheckerLight = Color(TGColors.SURFACE)
     val type = WidgetConfigTypography(this)
 }
 

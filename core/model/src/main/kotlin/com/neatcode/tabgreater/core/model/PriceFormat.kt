@@ -2,6 +2,7 @@ package com.neatcode.tabgreater.core.model
 
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -141,13 +142,13 @@ object PriceFormat {
         var unit = COMPACT_UNITS.indexOfFirst { magnitude >= it.first }.let { if (it < 0) COMPACT_UNITS.size else it }
         if (unit == COMPACT_UNITS.size) {
             // Below 1,000 — unless rounding to `precision` decimals carries it up to 1,000.
-            val rounded = BigDecimal(value).setScale(precision.coerceIn(0, MAX_PRECISION), RoundingMode.HALF_UP)
+            val rounded = BigDecimal.valueOf(value).setScale(precision.coerceIn(0, MAX_PRECISION), RoundingMode.HALF_UP)
             if (rounded.abs() < THOUSAND) return formatPrice(value, precision)
             unit = COMPACT_UNITS.size - 1
         }
         while (true) {
             val (divisor, suffix) = COMPACT_UNITS[unit]
-            val scaled = BigDecimal(value / divisor).setScale(precision.coerceIn(0, MAX_PRECISION), RoundingMode.HALF_UP)
+            val scaled = BigDecimal.valueOf(value / divisor).setScale(precision.coerceIn(0, MAX_PRECISION), RoundingMode.HALF_UP)
             // 999,999.6 / 1e3 rounds to 1,000.00K: promote to the next unit instead.
             if (scaled.abs() >= THOUSAND && unit > 0) { unit--; continue }
             return formatPrice(scaled.toDouble(), precision) + suffix
@@ -190,7 +191,7 @@ object PriceFormat {
         val match = separator.find(value) ?: return value
         val base = value.substring(0, match.range.first).trim()
         var denominator = value.substring(match.range.last + 1).trim()
-        denominator = when (denominator.lowercase()) {
+        denominator = when (denominator.lowercase(Locale.ROOT)) {
             "contract unit" -> "contract"
             "outcome token" -> "token"
             else -> denominator

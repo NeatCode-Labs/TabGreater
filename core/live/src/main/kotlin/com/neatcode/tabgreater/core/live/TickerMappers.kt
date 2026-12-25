@@ -19,6 +19,7 @@ internal fun TickerSnapshotEntity.toTicker(key: MarketKey): Ticker = Ticker(
     volumeQuote24h = volumeQuote24h,
     changePct24h = changePct24h,
     timestamp = timestamp,
+    indexPrice = indexPrice,
 )
 
 internal fun Ticker.toSnapshotEntity(): TickerSnapshotEntity = TickerSnapshotEntity(
@@ -31,4 +32,5 @@ internal fun Ticker.toSnapshotEntity(): TickerSnapshotEntity = TickerSnapshotEnt
     volumeQuote24h = volumeQuote24h,
     changePct24h = changePct24h,
     timestamp = timestamp,
+    indexPrice = indexPrice,
 )

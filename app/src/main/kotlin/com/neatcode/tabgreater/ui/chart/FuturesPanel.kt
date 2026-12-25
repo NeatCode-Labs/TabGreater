@@ -54,9 +54,9 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neatcode.tabgreater.R
-import com.neatcode.tabgreater.core.model.BinanceFuturesMetrics
-import com.neatcode.tabgreater.core.model.BinanceFuturesPrice
+import com.neatcode.tabgreater.core.model.DerivativesMetrics
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.core.model.TGDimens
 import com.neatcode.tabgreater.core.model.Timeframe
@@ -78,13 +78,13 @@ internal fun futuresButtonWidth() = with(LocalDensity.current) {
 
 /** The whole surface is a button. Its second line always names the chart's active price. */
 @Composable
-internal fun FuturesDisclosure(selected: BinanceFuturesPrice?, expanded: Boolean, onClick: () -> Unit) {
+internal fun FuturesDisclosure(selected: PriceBasis, expanded: Boolean, onClick: () -> Unit) {
     val status = stringResource(if (expanded) R.string.chart_expanded else R.string.chart_collapsed)
     val action = stringResource(if (expanded) R.string.chart_collapse_futures else R.string.chart_expand_futures)
     val basis = when (selected) {
-        null -> R.string.chart_last
-        BinanceFuturesPrice.MARK -> R.string.chart_basis_mark
-        BinanceFuturesPrice.INDEX -> R.string.chart_basis_index
+        PriceBasis.LAST -> R.string.chart_last
+        PriceBasis.MARK -> R.string.chart_basis_mark
+        PriceBasis.INDEX -> R.string.chart_basis_index
     }
     val shape = RoundedCornerShape(8.dp)
     val largeText = LocalDensity.current.fontScale > 1.1f
@@ -119,10 +119,10 @@ internal fun FuturesDisclosure(selected: BinanceFuturesPrice?, expanded: Boolean
 internal fun FuturesPanel(
     market: Market,
     last: String,
-    metrics: BinanceFuturesMetrics,
+    metrics: DerivativesMetrics,
     timeframe: Timeframe,
-    selected: BinanceFuturesPrice?,
-    onSelect: (BinanceFuturesPrice?) -> Unit,
+    selected: PriceBasis,
+    onSelect: (PriceBasis) -> Unit,
     interest: Boolean,
     historyLoaded: Boolean?,
     onInterest: (Boolean) -> Unit,
@@ -160,18 +160,18 @@ internal fun FuturesPanel(
     val row = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
     val spacing = Arrangement.spacedBy(8.dp)
     @Composable fun priceButtons(item: Modifier) {
-        for (basis in listOf(null, BinanceFuturesPrice.MARK, BinanceFuturesPrice.INDEX)) {
+        for (basis in listOf(PriceBasis.LAST, PriceBasis.MARK, PriceBasis.INDEX)) {
             val label = when (basis) {
-                null -> R.string.chart_last
-                BinanceFuturesPrice.MARK -> R.string.chart_mark
-                BinanceFuturesPrice.INDEX -> R.string.chart_index
+                PriceBasis.LAST -> R.string.chart_last
+                PriceBasis.MARK -> R.string.chart_mark
+                PriceBasis.INDEX -> R.string.chart_index
             }
             val price = when (basis) {
-                BinanceFuturesPrice.MARK -> data.markPrice
-                BinanceFuturesPrice.INDEX -> data.indexPrice
-                null -> null
+                PriceBasis.MARK -> data.markPrice
+                PriceBasis.INDEX -> data.indexPrice
+                PriceBasis.LAST -> null
             }
-            val formatted = if (basis == null) last else
+            val formatted = if (basis == PriceBasis.LAST) last else
                 price?.let { PriceFormat.formatPriceCompact(it, market.pricePrecision + 2) } ?: PriceFormat.NO_VALUE
             Metric(
                 stringResource(label), formatted, basis == selected,
@@ -261,7 +261,7 @@ private val fundingDate = DateTimeFormatter.ofPattern("dd MMM · HH:mm:ss z", Lo
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FuturesDetails(
-    market: Market, data: BinanceFuturesMetrics, last: String, rate: String, countdown: String,
+    market: Market, data: DerivativesMetrics, last: String, rate: String, countdown: String,
     estimate: Double?, onDismiss: () -> Unit,
 ) {
     val unit = market.underlying ?: market.base

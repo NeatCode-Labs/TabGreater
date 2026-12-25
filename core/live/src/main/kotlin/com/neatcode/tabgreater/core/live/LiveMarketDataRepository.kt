@@ -1,20 +1,14 @@
 package com.neatcode.tabgreater.core.live
 
-import android.util.Log
 import android.os.SystemClock
-import com.neatcode.tabgreater.core.exchange.*
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onStart
+import android.util.Log
 import com.neatcode.tabgreater.core.data.db.TickerSnapshotDao
 import com.neatcode.tabgreater.core.data.db.TickerSnapshotEntity
 import com.neatcode.tabgreater.core.data.repo.MarketRepository
-import com.neatcode.tabgreater.core.exchange.ExchangeAdapter
-import com.neatcode.tabgreater.core.exchange.ExchangeRegistry
+import com.neatcode.tabgreater.core.exchange.*
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.Ticker
 import kotlinx.coroutines.CancellationException
@@ -22,6 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -30,6 +26,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
@@ -50,15 +47,8 @@ private val monotonicClock: () -> Long = SystemClock::elapsedRealtime
 private val wallClock: () -> Long = System::currentTimeMillis
 
 /**
- * Merges three sources of prices into one map per collector:
- *
- * 1. the persisted snapshot in `ticker_snapshots` (so the grid renders instantly on cold start),
- * 2. a REST round fired on subscribe,
- * 3. the exchange WebSocket streams while the flow is collected.
- *
- * Streams are reference counted per market ([SubscriptionTracker]): one stream per exchange,
- * restarted 300 ms after the subscribed set changes, torn down when nothing is left. Live updates
- * are written back to Room at most once per 5 s per exchange, batched.
+ * Merges persisted `ticker_snapshots`, on-subscribe REST snapshots, and ref-counted exchange
+ * WebSocket streams into one map per collector.
  */
 class LiveMarketDataRepository(
     private val snapshotDao: TickerSnapshotDao,
@@ -74,8 +64,9 @@ class LiveMarketDataRepository(
     private val writeLock = Mutex()
     private val versions = mutableMapOf<MarketKey, Long>()
     private val wsTimes = mutableMapOf<MarketKey, Long>()
+    private val marketSchedules = ConcurrentHashMap<MarketKey, MarketHours>()
     private val restFlights = BatchSingleFlight<MarketKey, RefreshResult>()
-    // A cancelled batch may finish its finally block after the next owner has started.
+
     private class FirstRequest(val startedAt: Long)
     private val firstRequests = MutableStateFlow<Map<MarketKey, FirstRequest>>(emptyMap())
     private val lastAttempt = ConcurrentHashMap<MarketKey, Long>()
@@ -85,17 +76,22 @@ class LiveMarketDataRepository(
 
     override suspend fun cachedMarketStates(keys: Set<MarketKey>): Map<MarketKey, MarketState> {
         if (keys.isEmpty()) return emptyMap()
-        val snapshots = snapshotDao.getByKeys(keys.map { it.value })
+        val snapshots = keys.map { it.value }
+            .chunked(SQL_CHUNK)
+            .flatMap { chunk -> snapshotDao.getByKeys(chunk) }
             .mapNotNull { row -> MarketKey.parseOrNull(row.marketKey)?.let { it to row.toTicker(it) } }
             .toMap()
+        val schedules = runCatching { markets.getMarkets(keys) }.getOrNull().orEmpty()
+        schedules.forEach { (k, m) -> marketSchedules[k] = m.tradingSchedule }
         val acceptedNow = accepted.value
         val now = elapsed()
         return keys.associateWith { key ->
             val current = acceptedNow[key]
+            val schedule = marketSchedules[key] ?: MarketHours.ALWAYS_24_7
             val state = if (current == null) {
-                MarketState(snapshots[key])
+                MarketState(snapshots[key], tradingSchedule = schedule)
             } else {
-                current.copy(ticker = current.ticker ?: snapshots[key])
+                current.copy(ticker = current.ticker ?: snapshots[key], tradingSchedule = schedule)
             }
             state.aged(now)
         }
@@ -106,12 +102,13 @@ class LiveMarketDataRepository(
         flow { while (true) { emit(elapsed()); delay(STATUS_TICK_MS) } },
     ) { tickers, states, requests, now ->
         keys.associateWith { key ->
-            val state = states[key] ?: MarketState()
+            val schedule = marketSchedules[key] ?: MarketHours.ALWAYS_24_7
+            val state = states[key] ?: MarketState(tradingSchedule = schedule)
             val ticker = state.ticker ?: tickers[key]
             val pending = requests[key]
             val loading = ticker == null && state.failure == null && pending != null &&
                 now - pending.startedAt < FIRST_PRICE_LIMIT_MS
-            state.copy(ticker = ticker, loadingFirstPrice = loading).aged(now)
+            state.copy(ticker = ticker, loadingFirstPrice = loading, tradingSchedule = schedule).aged(now)
         }
     }.distinctUntilChanged()
 
@@ -121,14 +118,11 @@ class LiveMarketDataRepository(
 
     private val jobsMutex = Mutex()
     private val streamJobs = mutableMapOf<ExchangeId, Job>()
-
-    /** What each running stream is subscribed to, so an unchanged set is never re-handshaked. */
     private val streamKeys = mutableMapOf<ExchangeId, Set<MarketKey>>()
     private val restartJobs = ConcurrentHashMap<ExchangeId, Job>()
 
     private val streamStates = MutableStateFlow<Map<ExchangeId, StreamState>>(emptyMap())
     private val lastMessageAt = ConcurrentHashMap<ExchangeId, Long>()
-    private val lastRestAt = ConcurrentHashMap<MarketKey, Long>()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override val status: StateFlow<LiveStatus> = streamStates
@@ -136,11 +130,10 @@ class LiveMarketDataRepository(
             if (states.isEmpty()) {
                 flowOf(LiveStatus.OFFLINE)
             } else {
-                // The "seen a message in the last 60 s" part of the rule is time based, so the
-                // status has to be re-evaluated while nothing else changes.
+                // Evaluate freshness on the monotonic elapsed clock (immune to NTP/wall-clock jumps).
                 flow {
                     while (true) {
-                        emit(computeLiveStatus(states, lastMessageAt, System.currentTimeMillis()))
+                        emit(computeLiveStatus(states, lastMessageAt, elapsed()))
                         delay(STATUS_TICK_MS)
                     }
                 }
@@ -157,23 +150,32 @@ class LiveMarketDataRepository(
         }
 
         scheduleRestart(tracker.acquire(wanted))
-        // Only markets without a recent REST answer are fetched: the watchlist re-subscribes on
-        // every tab switch and on every added ticker, and a full round per event (KuCoin: one
-        // request per market for small sets) is exactly the kind of burst that gets an IP
-        // rate-limited.
         launch { refreshWhileObserved(wanted) }
 
         try {
             combine(
-                snapshotDao.observeByKeys(wanted.map { it.value })
-                    .catch { e -> Log.w(TAG, "snapshot read failed", e); emit(emptyList()) },
+                observeSnapshotsChunked(wanted),
                 live,
             ) { rows, liveTickers -> mergeTickers(rows, liveTickers, wanted) }
                 .collect { send(it) }
         } finally {
             scheduleRestart(tracker.release(wanted))
+            scope.launch { evictExcessUnsubscribed() }
         }
     }.conflate()
+
+    private fun observeSnapshotsChunked(wanted: Set<MarketKey>): Flow<List<TickerSnapshotEntity>> {
+        val chunks = wanted.map { it.value }.chunked(SQL_CHUNK)
+        if (chunks.size == 1) {
+            return snapshotDao.observeByKeys(chunks.first())
+                .catch { e -> Log.w(TAG, "snapshot read failed", e); emit(emptyList()) }
+        }
+        val flows = chunks.map { chunk ->
+            snapshotDao.observeByKeys(chunk)
+                .catch { e -> Log.w(TAG, "snapshot read failed", e); emit(emptyList()) }
+        }
+        return combine(flows) { lists -> lists.flatMap { it } }
+    }
 
     override suspend fun refresh(keys: Collection<MarketKey>) { refreshResult(keys) }
 
@@ -188,8 +190,11 @@ class LiveMarketDataRepository(
                 ) }
             }.values
         } }.awaitAll().flatten()
-        RefreshResult(results.flatMap { it.successful }.toSet(), results.flatMap { it.missing }.toSet(),
-            results.flatMap { it.failures.entries }.associate { it.key to it.value })
+        RefreshResult(
+            results.flatMap { it.successful }.toSet(),
+            results.flatMap { it.missing }.toSet(),
+            results.flatMap { it.failures.entries }.associate { it.key to it.value },
+        )
     }
 
     private suspend fun fetchBatch(exchange: ExchangeId, requested: Set<MarketKey>): RefreshResult {
@@ -200,22 +205,20 @@ class LiveMarketDataRepository(
         val cold = requested.filter { it !in accepted.value }
         if (cold.isNotEmpty()) firstRequests.update { it + cold.associateWith { request } }
         return try {
-            val batch = adapter.fetchTickerBatch(resolveMarkets(exchange, requested))
+            val resolved = resolveMarkets(exchange, requested)
+            val batch = adapter.fetchTickerBatch(resolved)
             val missing = requested - batch.values.keys - batch.failures.keys
-            // Retain the server deadline even if the consumer is cancelled waiting for writeLock.
             batch.failures.forEach { (key, error) -> rememberRetryDeadline(key, error) }
             writeLock.withLock {
                 for ((key, ticker) in batch.values) {
-                    // A response cannot displace a price confirmed since its request started.
                     if ((versions[key] ?: 0L) == started[key]) acceptLocked(ticker, true)
-                    lastRestAt[key] = elapsed()
                 }
                 for (key in missing) {
                     if ((versions[key] ?: 0L) != started[key]) continue
-                    // A newly listed outcome or spot pair may have a valid, empty trade tape.
                     if (exchange == ExchangeId.HYPERLIQUID && key in batch.missing) {
                         accepted.update { states ->
-                            states + (key to (states[key] ?: MarketState()).copy(failure = null, retryAfterMs = 0))
+                            states + (key to (states[key] ?: MarketState(tradingSchedule = marketSchedules[key] ?: MarketHours.ALWAYS_24_7))
+                                .copy(failure = null, retryAfterMs = 0))
                         }
                     } else {
                         markFailure(key, ExchangeFailureKind.INVALID_MARKET)
@@ -254,17 +257,13 @@ class LiveMarketDataRepository(
         return (last + REST_COOLDOWN_MS).takeIf { incomplete && it > now }
     }
 
-    /** Active consumers own recovery; a worker's one-shot refresh never waits through cooldowns. */
     private suspend fun refreshWhileObserved(keys: Set<MarketKey>) {
         val now = elapsed()
         val attempts = keys.associateWith { 0 }.toMutableMap()
-        // Preserve a fresh subscription's explicit chance to recover a previous permanent error.
         val initial = keys.filterTo(mutableSetOf()) { needsRestSnapshot(it) }
         val next = keys.associateWith { key ->
             when {
                 needsRestSnapshot(key) -> now
-                // An incomplete attempt needs another chance when its cooldown ends, unless a
-                // live or REST price has already been confirmed during the cooldown.
                 else -> pendingCooldownAt(key, now) ?: (now + PERIODIC_REFRESH_MS)
             }.coerceAtLeast(retryNotBefore[key] ?: 0L)
         }.toMutableMap()
@@ -303,17 +302,28 @@ class LiveMarketDataRepository(
     }
 
     private fun markFailure(key: MarketKey, failure: ExchangeFailureKind, retry: Long = 0) {
-        accepted.update { values -> values + (key to (values[key] ?: MarketState()).copy(failure = failure, retryAfterMs = retry)) }
+        val schedule = marketSchedules[key] ?: MarketHours.ALWAYS_24_7
+        accepted.update { values ->
+            values + (key to (values[key] ?: MarketState(tradingSchedule = schedule)).copy(failure = failure, retryAfterMs = retry))
+        }
     }
 
-    /** Caller holds writeLock, shared with disk writes so pending batches cannot regress Room. */
+    /** Caller holds writeLock. Pure in-memory state transition — no SQLite I/O here. */
     private fun acceptLocked(ticker: Ticker, rest: Boolean) {
         if (!ticker.last.isFinite() || ticker.last <= 0) return
         val previous = accepted.value[ticker.key]
         if (ticker.key.exchange == ExchangeId.HYPERLIQUID && previous?.ticker != null &&
             ticker.timestamp < previous.ticker.timestamp) return
-        val value = if (!ticker.confirmsPrice && !ticker.tradingPaused && previous?.ticker != null)
-            previous.ticker.copy(bid = ticker.bid, ask = ticker.ask) else ticker
+        val value = if (!ticker.confirmsPrice && !ticker.tradingPaused && previous?.ticker != null) {
+            previous.ticker.copy(
+                bid = ticker.bid ?: previous.ticker.bid,
+                ask = ticker.ask ?: previous.ticker.ask,
+                indexPrice = ticker.indexPrice ?: previous.ticker.indexPrice,
+                markPrice = ticker.markPrice ?: previous.ticker.markPrice,
+            )
+        } else {
+            ticker
+        }
         if (!rest && ticker.confirmsPrice) {
             val previousTime = wsTimes[ticker.key]
             if (previousTime != null && ticker.timestamp > 0 && ticker.timestamp < previousTime) return
@@ -321,22 +331,22 @@ class LiveMarketDataRepository(
         }
         if (ticker.confirmsPrice || rest) versions[ticker.key] = (versions[ticker.key] ?: 0L) + 1
         live.update { it + (ticker.key to value) }
-        accepted.update { it + (ticker.key to MarketState(
-            ticker = value,
-            confirmedAtElapsedMs = if (ticker.confirmsPrice || rest) elapsed() else previous?.confirmedAtElapsedMs,
-            confirmedAtEpochMs = if (ticker.confirmsPrice || rest) epoch() else previous?.confirmedAtEpochMs,
-            failure = when {
-                ticker.tradingPaused -> ExchangeFailureKind.MARKET_PAUSED
-                ticker.confirmsPrice || rest -> null
-                else -> previous?.failure
-            },
-        ).aged(elapsed())) }
+        val schedule = marketSchedules[ticker.key] ?: previous?.tradingSchedule ?: MarketHours.ALWAYS_24_7
+        accepted.update {
+            it + (ticker.key to MarketState(
+                ticker = value,
+                confirmedAtElapsedMs = if (ticker.confirmsPrice || rest) elapsed() else previous?.confirmedAtElapsedMs,
+                confirmedAtEpochMs = if (ticker.confirmsPrice || rest) epoch() else previous?.confirmedAtEpochMs,
+                failure = when {
+                    ticker.tradingPaused -> ExchangeFailureKind.MARKET_PAUSED
+                    ticker.confirmsPrice || rest -> null
+                    else -> previous?.failure
+                },
+                tradingSchedule = schedule,
+            ).aged(elapsed()))
+        }
     }
 
-    /**
-     * A market whose REST snapshot (or live tick) is younger than [REST_COOLDOWN_MS] does not
-     * need another request on re-subscribe — the socket is already keeping it current.
-     */
     private fun needsRestSnapshot(key: MarketKey): Boolean {
         val now = elapsed()
         val rest = lastAttempt[key]
@@ -345,7 +355,6 @@ class LiveMarketDataRepository(
         return liveAt == null || now - liveAt >= REST_COOLDOWN_MS
     }
 
-    /** Accepted in-process values win over disk, regardless of the provider timestamp convention. */
     private fun mergeTickers(
         rows: List<TickerSnapshotEntity>,
         liveTickers: Map<MarketKey, Ticker>,
@@ -364,13 +373,15 @@ class LiveMarketDataRepository(
         return merged
     }
 
-    /** Debounced restart, so a screen that subscribes tile by tile opens a single socket. */
+    /** Atomic debounced restart: concurrent calls cancel the superseded job cleanly. */
     private fun scheduleRestart(exchanges: Set<ExchangeId>) {
         for (exchange in exchanges) {
-            restartJobs.remove(exchange)?.cancel()
-            restartJobs[exchange] = scope.launch {
-                delay(RESTART_DEBOUNCE_MS)
-                withContext(NonCancellable) { restartExchange(exchange) }
+            restartJobs.compute(exchange) { _, previous ->
+                previous?.cancel()
+                scope.launch {
+                    delay(RESTART_DEBOUNCE_MS)
+                    withContext(NonCancellable) { restartExchange(exchange) }
+                }
             }
         }
     }
@@ -378,11 +389,6 @@ class LiveMarketDataRepository(
     private suspend fun restartExchange(exchange: ExchangeId) {
         jobsMutex.withLock {
             val keys = tracker.keysOf(exchange)
-            // A subscriber that leaves and comes straight back (a tab switch, or the live service
-            // re-running its session because the charger was plugged in) drops the refcount to 0
-            // and takes it back to 1, which marks the exchange "changed". Restarting a healthy
-            // stream on the same key set would cost a full TLS handshake plus the market lookup —
-            // and KuCoin another bullet-public round-trip — for no change at all.
             val running = streamJobs[exchange]
             if (running?.isActive == true && keys.isNotEmpty() && streamKeys[exchange] == keys) {
                 return@withLock
@@ -408,32 +414,32 @@ class LiveMarketDataRepository(
             try {
                 val resolved = resolveMarkets(exchange, keys)
                 if (resolved.isEmpty()) {
-                    Log.w(TAG, "no known markets for ${exchange.id}, not subscribing")
+                    Log.w(TAG, "no known active markets for ${exchange.id}, stopping stream loop")
                     setState(exchange, StreamState.FAILED)
-                } else {
-                    setState(exchange, StreamState.CONNECTING)
-                    var lastPersist = 0L
-                    adapter.watchTickers(resolved).collect { ticker ->
-                        backoff = RETRY_MIN_MS
-                        val now = System.currentTimeMillis()
-                        lastMessageAt[exchange] = now
-                        setState(exchange, StreamState.ACTIVE)
-                        writeLock.withLock { acceptLocked(ticker, false) }
-                        pending[ticker.key] = ticker
-                        if (now - lastPersist >= PERSIST_INTERVAL_MS) {
-                            lastPersist = now
-                            persist(pending.values.toList())
-                            pending.clear()
-                        }
-                    }
-                    // The adapter closed the stream on its own; treat it like a drop.
-                    setState(exchange, StreamState.FAILED)
+                    return
                 }
+                setState(exchange, StreamState.CONNECTING)
+                var lastPersist = 0L
+                adapter.watchTickers(resolved).collect { ticker ->
+                    backoff = RETRY_MIN_MS
+                    val now = elapsed()
+                    lastMessageAt[exchange] = now
+                    setState(exchange, StreamState.ACTIVE)
+                    writeLock.withLock { acceptLocked(ticker, false) }
+                    pending[ticker.key] = ticker
+                    if (lastPersist == 0L || now - lastPersist >= PERSIST_INTERVAL_MS) {
+                        lastPersist = now
+                        persist(pending.values.toList())
+                        pending.clear()
+                    }
+                }
+                setState(exchange, StreamState.FAILED)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "ticker stream failed for ${exchange.id}", e)
                 setState(exchange, StreamState.FAILED)
+                if (!e.canRetryAutomatically()) return
             } finally {
                 if (pending.isNotEmpty()) {
                     withContext(NonCancellable) { persist(pending.values.toList()) }
@@ -450,22 +456,49 @@ class LiveMarketDataRepository(
             markets.refreshMarkets(exchange).getOrThrow()
             found = markets.getMarkets(keys)
         }
+        found.forEach { (k, m) -> marketSchedules[k] = m.tradingSchedule }
         return keys.mapNotNull { found[it]?.takeIf(Market::active) }
     }
 
+    /** Captures the latest accepted rows under [writeLock], then writes to Room OUTSIDE the lock. */
     private suspend fun persist(tickers: List<Ticker>) {
         if (tickers.isEmpty()) return
+        val rows = writeLock.withLock {
+            tickers.mapNotNull { live.value[it.key] }.distinctBy { it.key }.map { it.toSnapshotEntity() }
+        }
+        if (rows.isEmpty()) return
         try {
-            writeLock.withLock {
-                val newest = tickers.filterNot { it.key.exchange == ExchangeId.BINGX }
-                    .mapNotNull { live.value[it.key] }.distinctBy { it.key }
-                if (newest.isEmpty()) return@withLock
-                snapshotDao.upsertAll(newest.map { it.toSnapshotEntity() })
-            }
+            snapshotDao.upsertAll(rows)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "snapshot persist failed", e)
+        }
+    }
+
+    /** Keeps per-key in-memory maps bounded by evicting old unsubscribed entries past [MAX_CACHED_KEYS]. */
+    private suspend fun evictExcessUnsubscribed() {
+        val now = elapsed()
+        writeLock.withLock {
+            val currentLive = live.value
+            if (currentLive.size <= MAX_CACHED_KEYS && wsTimes.size <= MAX_CACHED_KEYS) return@withLock
+            val candidates = currentLive.keys
+                .filter { tracker.countOf(it) == 0 && (retryNotBefore[it] ?: 0L) <= now }
+            val excess = (currentLive.size - MAX_CACHED_KEYS).coerceAtLeast(0)
+            val toDrop = candidates
+                .sortedBy { accepted.value[it]?.confirmedAtElapsedMs ?: Long.MIN_VALUE }
+                .take(excess)
+                .toSet()
+            if (toDrop.isEmpty()) return@withLock
+            live.update { it - toDrop }
+            accepted.update { it - toDrop }
+            for (k in toDrop) {
+                versions.remove(k)
+                wsTimes.remove(k)
+                lastAttempt.remove(k)
+                retryNotBefore.remove(k)
+                marketSchedules.remove(k)
+            }
         }
     }
 
@@ -482,11 +515,10 @@ class LiveMarketDataRepository(
 
     private companion object {
         const val TAG = "LiveData"
+        const val SQL_CHUNK = 500
+        const val MAX_CACHED_KEYS = 512
 
-        /** Coalesces the burst of subscriptions a screen fires while it is being composed. */
         const val RESTART_DEBOUNCE_MS = 300L
-
-        /** Re-subscribing within this window (tab switch, added ticker) skips the REST round for markets that are already fresh. */
         const val REST_COOLDOWN_MS = 60_000L
         const val PERIODIC_REFRESH_MS = 900_000L
         val RETRY_DELAYS_MS = longArrayOf(5_000, 10_000, 20_000, 40_000, 60_000)
@@ -498,13 +530,9 @@ class LiveMarketDataRepository(
             ExchangeFailureKind.TRANSIENT, ExchangeFailureKind.RATE_LIMITED, ExchangeFailureKind.DEFERRED,
         )
 
-        /** Live updates hit Room at most this often, per exchange, batched. */
         const val PERSIST_INTERVAL_MS = 5_000L
-
         const val RETRY_MIN_MS = 5_000L
         const val RETRY_MAX_MS = 60_000L
-
-        // A stalled catalogue cannot leave an empty watchlist spinning without a way to retry.
         const val FIRST_PRICE_LIMIT_MS = 30_000L
         const val STATUS_TICK_MS = 5_000L
         const val STATUS_STOP_TIMEOUT_MS = 5_000L

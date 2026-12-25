@@ -7,6 +7,7 @@ import com.neatcode.tabgreater.core.model.Candle
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
+import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.Timeframe
@@ -106,7 +107,7 @@ class RoomSparklineRepositoryTest {
     @Test
     fun `a missing adapter emits the cache and stays subscribed`() = runTest {
         candleDao.upsertAll(listOf(candleEntity(key.value, 1L, PERIOD.timeframe.id)))
-        val repository = repository(RecordingAdapter(ExchangeId.KRAKEN))
+        val repository = repository(RecordingAdapter(ExchangeId.GATE))
 
         val emissions = mutableListOf<Sparkline>()
         var completed = false
@@ -146,27 +147,28 @@ class RoomSparklineRepositoryTest {
     }
 
     @Test
-    fun `BingX tiles restore the private cache without writing a second copy to the main database`() = runTest {
-        val dxy = MarketKey("bingx:PERP_DXY/USDT")
-        markets.publish(market(dxy.value))
-        val now = System.currentTimeMillis()
-        val adapter = RecordingAdapter(ExchangeId.BINGX, ohlcv = listOf(
-            candle(now - PERIOD.timeframe.millis, 101.0), candle(now, 102.0),
-        ))
-        val privateDao = FakeCandleDao()
-        val exchanges = ExchangeRegistry(listOf(adapter))
-        fun fresh() = RoomSparklineRepository(candleDao, markets, exchanges, bingxDao = privateDao)
-        val repo = fresh()
-        repo.refresh(listOf(dxy), PERIOD)
-        assertEquals(102.0, repo.cached(dxy, PERIOD).lastClose!!, 0.0)
-        // The BingX adapter is the single writer for chart, watchlist and widget candles.
-        privateDao.upsertAll(adapter.fetchOHLCV(market(dxy.value), PERIOD.timeframe, null, 2)
-            .map { it.toEntity(dxy, PERIOD.timeframe) })
-        assertTrue(candleDao.all.isEmpty())
-        val restored = fresh().cached(dxy, PERIOD)
-        assertEquals(102.0, restored.lastClose!!, 0.0)
-        assertEquals(HistoryState.CACHED, restored.history)
-        assertTrue(fresh().cached(dxy, SparkPeriod.DAYS_7).points.isEmpty())
+    fun `TradFi weekend snapshot anchors to Friday bars instead of returning empty`() = runTest {
+        val aapl = MarketKey("gate:PERP_AAPL/USDT")
+        val fridayEnd = 1_780_000_000_000L
+        val sundayNow = fridayEnd + 48L * 3_600_000L
+        markets.publish(market(aapl.value).copy(tradingSchedule = MarketHours.TRADFI_SESSION))
+        val step = SparkPeriod.HOUR_1.timeframe.millis
+        candleDao.upsertAll(
+            listOf(
+                candleEntity(aapl.value, fridayEnd - 2 * step, SparkPeriod.HOUR_1.timeframe.id).copy(open = 210.0, close = 212.0),
+                candleEntity(aapl.value, fridayEnd - step, SparkPeriod.HOUR_1.timeframe.id).copy(open = 212.0, close = 214.0),
+                candleEntity(aapl.value, fridayEnd, SparkPeriod.HOUR_1.timeframe.id).copy(open = 214.0, close = 215.0),
+            ),
+        )
+        val repository = RoomSparklineRepository(
+            candleDao, markets, ExchangeRegistry(listOf(RecordingAdapter(ExchangeId.GATE))),
+            epoch = { sundayNow },
+        )
+
+        val spark = repository.cached(aapl, SparkPeriod.HOUR_1)
+        assertEquals(3, spark.points.size)
+        assertEquals(215.0, spark.lastClose!!, 1e-9)
+        assertFalse(spark.forming)
     }
 
     private fun repository(vararg adapters: ExchangeAdapter) =
