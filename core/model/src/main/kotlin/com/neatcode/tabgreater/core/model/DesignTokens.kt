@@ -36,12 +36,7 @@ object TGColors {
     // Chart screen
     const val CANDLE_UP = 0xFF6FA26FL
     const val CANDLE_DOWN = 0xFFD9655EL
-    const val VOLUME_UP = 0xFF283D29L
-    const val VOLUME_DOWN = 0xFF41211DL
-    const val CHART_GRID = 0xFF2C2D2FL
     const val CHART_AXIS_TEXT = 0xFFB0B0B0L
-    const val CHART_LEGEND = 0xFFA8ABB2L
-    const val CHART_LAST_PRICE_TAG = 0xFF73A973L
     val DRAWING_PALETTE = listOf(0xFF5BB8F0L, CANDLE_UP, CANDLE_DOWN, WARNING, 0xFFA58CF0L, CHART_AXIS_TEXT)
 
     /**
@@ -132,14 +127,6 @@ object TGDimens {
 
     /** Bottom inset under the last micro-row (Compact / Medium / Large). */
     const val TILE_DETAIL_BOTTOM_DP = 2
-
-    /**
-     * Compact: top of the price line in the design. The tile does not lay the price
-     * out from this offset — price, absolute change and micro-rows share one bottom-anchored
-     * column so that they can never overlap — but at font scale 1.0 that column happens to put
-     * the price line exactly here.
-     */
-    const val TILE_COMPACT_PRICE_TOP_DP = 43
 
     /** Compact: gap between the absolute-change line and the first micro-row. */
     const val TILE_COMPACT_PRICE_GAP_DP = 3

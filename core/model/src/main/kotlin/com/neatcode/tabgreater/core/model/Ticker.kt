@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 /**
  * Latest snapshot of a market. All fields other than [last] are optional because
  * exchange streams deliver them at different granularities (e.g. Binance miniTicker
- * has no bid/ask; MEXC polling has everything).
+ * has no bid/ask, while full REST snapshots carry more fields).
  *
  * @property changePct24h signed percentage, e.g. `+6.52` for +6.52 %.
  * @property timestamp epoch millis when the exchange produced the update.

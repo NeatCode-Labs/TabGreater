@@ -150,7 +150,7 @@ internal fun ReferenceScreen(
     if (info) ReferenceInfo(reference, null, onClose = { info = false })
     val label = reference.label
     val header = ChartUiState(
-        key = reference.key, pair = reference.label, exchangeLabel = reference.source.uppercase(Locale.US),
+        key = reference.key, pair = reference.label, exchangeLabel = reference.source.uppercase(Locale.ROOT),
         market = Market(reference.key, reference.id, reference.precision, displayName = "$label · ${reference.source}"),
     )
     if (loaded == null) {

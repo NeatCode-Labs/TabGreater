@@ -31,7 +31,7 @@ class TokenBucketTest {
     }
 
     @Test
-    fun `kraken style bucket waits one second between requests`() = runTest {
+    fun `one request per second bucket waits one second between requests`() = runTest {
         val bucket = bucket(capacity = 1.0, refillPerSecond = 1.0)
 
         bucket.acquire()

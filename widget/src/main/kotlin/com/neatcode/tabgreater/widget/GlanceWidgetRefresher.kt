@@ -8,7 +8,6 @@ import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import com.neatcode.tabgreater.core.data.db.TickerSnapshotDao
-import com.neatcode.tabgreater.core.data.repo.HistoryState
 import com.neatcode.tabgreater.core.data.repo.MarketRepository
 import com.neatcode.tabgreater.core.data.repo.Sparkline
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
@@ -18,7 +17,6 @@ import com.neatcode.tabgreater.core.live.WidgetRefresher
 import com.neatcode.tabgreater.core.model.MarketIndex
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.Market
-import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.Ticker
 import kotlinx.coroutines.CancellationException
@@ -33,12 +31,10 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * The `:widget` side of the [WidgetRefresher] seam: it turns the newest ticker into a
- * [WidgetRenderModel] and asks Glance to repaint. The rendered BingX model stays in memory.
- * Its Glance state contains only the static placeholder.
+ * [WidgetRenderModel] and asks Glance to repaint.
  *
  * The refresher is cache-only. [TickerResolver] picks the authoritative ticker, and when only
- * a price repaint is requested, regular pairs keep their previous candle points. BingX reads
- * its current candle window from the local cache.
+ * a price repaint is requested, pairs keep their previous candle points from Glance state.
  *
  * Everything it does is reconciled against the widgets the host actually owns ([BoundWidgetIds]),
  * so a configuration left behind by a force-stop or a device restore is dropped instead of keeping
@@ -155,9 +151,6 @@ class GlanceWidgetRefresher internal constructor(
             sparklines.cached(key, MarketIndex.chartPeriod(key, SparkPeriod.HOURS_24))
         }.getOrElse { Sparkline.EMPTY }
 
-    /** The cached 24 h closes for one market — no network, the same read the widget itself does. */
-    internal suspend fun sparkFor(key: MarketKey): List<Float> = historyFor(key).points.toList()
-
     /** The price precision of one market, or `null` while the instrument list is not cached yet. */
     internal suspend fun precisionFor(key: MarketKey): Int? =
         runCatching { markets.getMarket(key)?.pricePrecision }.getOrNull()
@@ -200,47 +193,21 @@ class GlanceWidgetRefresher internal constructor(
         val previous = previousModel(glanceId)
         val ticker = tickers.resolve(config.key)
         val market = marketFor(config.key)
-        val precision = market?.pricePrecision
         val period = MarketIndex.chartPeriod(config.key, SparkPeriod.HOURS_24)
         val history = sparklines.cached(config.key, period)
-        val usesIndicative = WidgetModelFactory.usesIndicativePrice(ticker, market)
-        val verifiedHistory = history.takeIf { it.history == HistoryState.VERIFIED && !it.isEmpty }
-        val indicativeHistory = usesIndicative && verifiedHistory?.priceBasis == PriceBasis.INDEX
-        val basisChanged = previous != null && (
-            previous.indicativePrice != usesIndicative ||
-                (usesIndicative && previous.statsFromLast == indicativeHistory)
-            )
-        val rawSpark = if (includeSparklines || period != SparkPeriod.HOURS_24 || basisChanged || previous?.spark.isNullOrEmpty()) {
-            history.points.toList()
-        } else {
-            previous.spark
-        }
-        val sparkLast = WidgetModelFactory.sparkLastPriceOf(ticker, market, history.priceBasis)
-        val spark = if (sparkLast != null && rawSpark.size >= 2 && period == SparkPeriod.HOURS_24 && history.forming) {
-            rawSpark.dropLast(1) + sparkLast.toFloat()
-        } else {
-            rawSpark
-        }
-        val historyAnchor = when {
-            verifiedHistory == null -> null
-            usesIndicative && verifiedHistory.priceBasis == PriceBasis.INDEX -> verifiedHistory.firstClose
-            verifiedHistory.priceBasis == PriceBasis.LAST -> verifiedHistory.firstClose
-            else -> null
-        }
         val priceState = marketData.currentState(config.key)
-        val closed = priceState?.freshness == PriceFreshness.MARKET_CLOSED
-        val model = WidgetModelFactory.build(
+        val model = WidgetModelFactory.buildFromHistory(
             config = config,
             ticker = ticker,
-            pricePrecision = precision,
+            pricePrecision = market?.pricePrecision,
             market = market,
-            spark = spark,
+            history = history,
+            priceState = priceState,
             now = System.currentTimeMillis(),
+            previous = previous,
+            includeSparklines = includeSparklines,
             confirmedAtEpochMs = priceState?.confirmedAtEpochMs,
-            isStale = !closed && priceState?.freshness != PriceFreshness.CURRENT,
-            historyAnchor = historyAnchor,
-            marketClosed = closed,
-            indicativeHistory = indicativeHistory,
+            isStale = priceState?.freshness != PriceFreshness.CURRENT,
         )
         val storageChanged = model != previous
         if (storageChanged) {

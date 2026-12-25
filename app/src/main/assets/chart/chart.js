@@ -2293,12 +2293,8 @@
     },
 
     navigateHistory: navigateHistory,
-    scrollToRealTime: function () { if (chart !== null) { stopSeek(); chart.scrollToRealTime(200); } },
     resize:           function () {
       if (chart !== null) { chart.resize(); fitLayout(); }   // resize waits a frame (14640)
-    },
-    dispose:          function () {
-      if (chart !== null) { input.clear(); flushEmit(); K.dispose(chart); chart = null; }
     },
 
     // Drawing tools: see "drawings" above for the arguments and the notices they cause.

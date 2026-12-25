@@ -98,12 +98,6 @@ internal class WidgetConfigTypography(colors: WidgetConfigColors) {
         fontSize = 12.sp, lineHeight = 14.sp, platformStyle = Tight,
     )
     val tabActive = tab.copy(fontWeight = FontWeight.Medium, color = colors.TextPrimary)
-
-    /** An accent text button, the app's dialog / "UNDO" style. */
-    val textButton = TextStyle(
-        fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium,
-        fontSize = 14.sp, lineHeight = 16.sp, letterSpacing = 0.5.sp, color = colors.Accent, platformStyle = Tight,
-    )
 }
 
 private val DarkColors = WidgetConfigColors(dark = true)

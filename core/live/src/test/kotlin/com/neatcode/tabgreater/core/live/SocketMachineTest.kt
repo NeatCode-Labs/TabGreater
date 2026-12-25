@@ -15,8 +15,8 @@ import org.junit.Test
  * cancelled and re-opened.
  *
  * Every emission of that pipeline cancels the running `observeTickers` collection, which drops the
- * subscription refcount to zero and makes the next collector pay for a fresh TLS handshake (plus
- * KuCoin's `bullet-public` round trip). Before the fix, the whole session ran through one
+ * subscription refcount to zero and makes the next collector pay for a fresh TLS handshake and
+ * resubscription round trip. Before the fix, the whole session ran through one
  * `collectLatest`, so plugging in a charger re-handshaked every exchange for an identical key set.
  */
 class SocketMachineTest {

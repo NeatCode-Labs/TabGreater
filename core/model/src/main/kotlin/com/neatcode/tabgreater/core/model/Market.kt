@@ -92,7 +92,7 @@ value class MarketKey(val value: String) {
  * @property nativeSymbol the symbol string the exchange itself uses (REST + WS).
  * @property pricePrecision number of decimals to show for prices (derived from tick size).
  * @property tickSize price increment; `null` if the exchange does not expose it.
- * @property assetClass Source routing flag for Kraken tokenized assets, including saved markets.
+ * @property assetClass Asset classification (crypto vs. TradFi/stock/etc.) used for routing, search and display.
  * @property underlying ticker, index, or other underlying used for search and display when known.
  * @property displayName human-readable instrument or event-side label, when it adds context.
  * @property unit display unit for derivative price quotes, for example "USD per share".

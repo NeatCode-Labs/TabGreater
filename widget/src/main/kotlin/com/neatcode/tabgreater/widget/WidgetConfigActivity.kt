@@ -92,20 +92,17 @@ import androidx.compose.ui.unit.sp
 import com.neatcode.tabgreater.core.data.APP_SCOPE
 import com.neatcode.tabgreater.core.data.popular.DEFAULT_POPULAR_PAIRS
 import com.neatcode.tabgreater.core.data.popular.PopularPairsRepository
-import com.neatcode.tabgreater.core.data.repo.HistoryState
 import com.neatcode.tabgreater.core.data.repo.MarketRepository
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
 import com.neatcode.tabgreater.core.data.settings.AppSettings
 import com.neatcode.tabgreater.core.data.settings.ThemeMode
 import com.neatcode.tabgreater.core.live.LiveTickerLauncher
 import com.neatcode.tabgreater.core.live.MarketDataRepository
-import com.neatcode.tabgreater.core.live.PriceFreshness
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.MarketIndex
-import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.TGColors
@@ -203,36 +200,14 @@ class WidgetConfigActivity : ComponentActivity() {
     private suspend fun previewModel(key: MarketKey): WidgetRenderModel? {
         val ticker = refresher.tickerFor(key) ?: return null
         val market = refresher.marketFor(key)
-        val period = MarketIndex.chartPeriod(key, SparkPeriod.HOURS_24)
-        val history = refresher.historyFor(key)
-        val usesIndicative = WidgetModelFactory.usesIndicativePrice(ticker, market)
-        val verifiedHistory = history.takeIf { it.history == HistoryState.VERIFIED && !it.isEmpty }
-        val indicativeHistory = usesIndicative && verifiedHistory?.priceBasis == PriceBasis.INDEX
-        val sparkLast = WidgetModelFactory.sparkLastPriceOf(ticker, market, history.priceBasis)
-        val rawSpark = history.points.toList()
-        val spark = if (sparkLast != null && rawSpark.size >= 2 && period == SparkPeriod.HOURS_24 && history.forming) {
-            rawSpark.dropLast(1) + sparkLast.toFloat()
-        } else {
-            rawSpark
-        }
-        val historyAnchor = when {
-            verifiedHistory == null -> null
-            usesIndicative && verifiedHistory.priceBasis == PriceBasis.INDEX -> verifiedHistory.firstClose
-            verifiedHistory.priceBasis == PriceBasis.LAST -> verifiedHistory.firstClose
-            else -> null
-        }
-        val priceState = marketData.currentState(key)
-        val closed = priceState?.freshness == PriceFreshness.MARKET_CLOSED
-        return WidgetModelFactory.build(
+        return WidgetModelFactory.buildFromHistory(
             config = WidgetConfig(key),
             ticker = ticker,
             pricePrecision = market?.pricePrecision ?: refresher.precisionFor(key),
             market = market,
-            spark = spark,
+            history = refresher.historyFor(key),
+            priceState = marketData.currentState(key),
             now = System.currentTimeMillis(),
-            historyAnchor = historyAnchor,
-            marketClosed = closed,
-            indicativeHistory = indicativeHistory,
         )
     }
 

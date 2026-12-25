@@ -407,7 +407,7 @@ class RoomMarketRepositoryTest {
     }
 
     @Test
-    fun `a partial Kraken snapshot keeps absent tokenized rows active`() = runTest {
+    fun `a partial Gate snapshot keeps absent tokenized rows active`() = runTest {
         val tokenized = stockEntity("gate:AAPLX/USD", underlying = "AAPL").copy(updatedAt = 900_000L)
         val dao = FakeMarketDao(seed + tokenized)
         val adapter = FakeExchangeAdapter(
@@ -433,10 +433,10 @@ class RoomMarketRepositoryTest {
     @Test
     fun `refreshAll covers every supported exchange`() = runTest {
         val binanceAdapter = FakeExchangeAdapter(ExchangeId.BINANCE, listOf(market("binance:BTC/EUR")))
-        val krakenAdapter = FakeExchangeAdapter(ExchangeId.GATE, listOf(market("gate:BTC/EUR")))
-        repository(FakeMarketDao(), binanceAdapter, krakenAdapter).refreshAll(force = true)
+        val gateAdapter = FakeExchangeAdapter(ExchangeId.GATE, listOf(market("gate:BTC/EUR")))
+        repository(FakeMarketDao(), binanceAdapter, gateAdapter).refreshAll(force = true)
         assertEquals(1, binanceAdapter.listMarketsCalls)
-        assertEquals(1, krakenAdapter.listMarketsCalls)
+        assertEquals(1, gateAdapter.listMarketsCalls)
     }
 
     @Test

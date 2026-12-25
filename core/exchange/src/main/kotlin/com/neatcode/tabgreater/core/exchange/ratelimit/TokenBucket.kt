@@ -11,9 +11,8 @@ import kotlinx.coroutines.sync.withLock
  * to [acquire] takes [weight] tokens, suspending until enough have accumulated; callers are served
  * strictly in arrival order, so a burst of tile refreshes cannot starve one request forever.
  *
- * Typical settings: Kraken `TokenBucket(capacity = 1.0, refillPerSecond = 1.0)` ("1 request per
- * second or less"), MEXC `TokenBucket(capacity = 500.0, refillPerSecond = 50.0)` per endpoint
- * (500 weight per 10 s window), Gate `TokenBucket(capacity = 200.0, refillPerSecond = 20.0)`.
+ * Typical settings: Gate `TokenBucket(capacity = 200.0, refillPerSecond = 20.0)`, or a conservative
+ * `TokenBucket(capacity = 1.0, refillPerSecond = 1.0)` for 1 request/s endpoints.
  *
  * @param capacity maximum burst, in tokens (>= the largest single [weight]).
  * @param refillPerSecond steady-state rate.

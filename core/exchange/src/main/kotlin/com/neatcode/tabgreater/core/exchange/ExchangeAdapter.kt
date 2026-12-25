@@ -46,7 +46,8 @@ interface ExchangeAdapter {
 
     /**
      * Live ticker updates for the given markets. Cold flow: subscribing opens/reuses the
-     * exchange WebSocket (or a polling loop for MEXC); cancelling releases the subscription.
+     * exchange WebSocket (or polling fallback when an exchange has no stream); cancelling releases
+     * the subscription.
      */
     fun watchTickers(markets: List<Market>): Flow<Ticker>
 

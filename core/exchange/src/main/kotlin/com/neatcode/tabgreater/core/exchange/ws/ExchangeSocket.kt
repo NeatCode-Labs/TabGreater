@@ -43,7 +43,7 @@ enum class SocketState { CONNECTING, OPEN, CLOSED }
  *
  * @param client shared OkHttp client; a per-socket copy is derived only when [pingIntervalMs] is set.
  * @param urlProvider resolves the `ws://` / `wss://` endpoint before **every** session, so exchanges
- *   whose endpoint carries a short-lived token (KuCoin `bullet-public`) get a fresh one on each
+ *   whose endpoint carries a short-lived session token get a fresh one on each
  *   (re)connect. A failure is treated like a dropped connection and retried with backoff. Use the
  *   secondary constructor when the URL is static.
  * @param name short identifier used in log lines.

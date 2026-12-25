@@ -1,5 +1,9 @@
 package com.neatcode.tabgreater.widget
 
+import com.neatcode.tabgreater.core.data.repo.HistoryState
+import com.neatcode.tabgreater.core.data.repo.Sparkline
+import com.neatcode.tabgreater.core.live.MarketState
+import com.neatcode.tabgreater.core.live.PriceFreshness
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.MarketHours
 import com.neatcode.tabgreater.core.model.MarketIndex
@@ -8,6 +12,7 @@ import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.PriceBasis
 import com.neatcode.tabgreater.core.model.PriceFormat
 import com.neatcode.tabgreater.core.model.ShrunkPrice
+import com.neatcode.tabgreater.core.model.SparkPeriod
 import com.neatcode.tabgreater.core.model.Ticker
 import kotlinx.serialization.Serializable
 import java.text.DateFormat
@@ -18,13 +23,12 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Everything one widget draws, already formatted. Glance normally restores it from JSON, while
- * BingX restores a placeholder and draws the live model from process memory.
+ * Everything one widget draws, already formatted and persisted as JSON in Glance state.
  *
  * The sparkline (24 h for pairs, up to 30 days for daily indices) travels as its (already downsampled, <= 96) closes rather than as a bitmap:
  * the pixel size is only known inside the composition, and points survive process death while an
  * in-memory bitmap does not. The points are kept even when [showSparkline] is off — they are
- * also the data behind the 24 h change on exchanges whose REST ticker carries none (Kraken), and
+ * also the data behind the 24 h change when a ticker carries none, and
  * the service only re-reads the candle cache on some ticks, so the model has to carry them across.
  *
  * @property price already shrink-zeroed (`0.0₄123`) and grouped en-US.
@@ -214,6 +218,69 @@ internal object WidgetModelFactory {
         )
     }
 
+    /**
+     * Builds a [WidgetRenderModel] from a cached [history] sparkline, resolving indicative-index
+     * basis alignment, live forming-bar grafting, 24 h history anchor, and market-closed state.
+     *
+     * When [previous] is supplied and [includeSparklines] is `false`, existing 24 h sparkline
+     * points are reused unless the indicative-price basis changed or [previous] had no points.
+     */
+    fun buildFromHistory(
+        config: WidgetConfig,
+        ticker: Ticker?,
+        pricePrecision: Int?,
+        market: Market?,
+        history: Sparkline,
+        priceState: MarketState?,
+        now: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+        previous: WidgetRenderModel? = null,
+        includeSparklines: Boolean = true,
+        confirmedAtEpochMs: Long? = ticker?.timestamp,
+        isStale: Boolean? = null,
+    ): WidgetRenderModel {
+        val period = MarketIndex.chartPeriod(config.key, SparkPeriod.HOURS_24)
+        val usesIndicative = usesIndicativePrice(ticker, market)
+        val verifiedHistory = history.takeIf { it.history == HistoryState.VERIFIED && !it.isEmpty }
+        val indicativeHistory = usesIndicative && verifiedHistory?.priceBasis == PriceBasis.INDEX
+        val basisChanged = previous != null && (
+            previous.indicativePrice != usesIndicative ||
+                (usesIndicative && previous.statsFromLast == indicativeHistory)
+            )
+        val rawSpark = if (includeSparklines || period != SparkPeriod.HOURS_24 || basisChanged || previous?.spark.isNullOrEmpty()) {
+            history.points.toList()
+        } else {
+            previous.spark
+        }
+        val sparkLast = sparkLastPriceOf(ticker, market, history.priceBasis)
+        val spark = if (sparkLast != null && rawSpark.size >= 2 && period == SparkPeriod.HOURS_24 && history.forming) {
+            rawSpark.dropLast(1) + sparkLast.toFloat()
+        } else {
+            rawSpark
+        }
+        val historyAnchor = when {
+            verifiedHistory == null -> null
+            usesIndicative && verifiedHistory.priceBasis == PriceBasis.INDEX -> verifiedHistory.firstClose
+            verifiedHistory.priceBasis == PriceBasis.LAST -> verifiedHistory.firstClose
+            else -> null
+        }
+        val closed = priceState?.freshness == PriceFreshness.MARKET_CLOSED
+        return build(
+            config = config,
+            ticker = ticker,
+            pricePrecision = pricePrecision,
+            spark = spark,
+            now = now,
+            zone = zone,
+            confirmedAtEpochMs = confirmedAtEpochMs,
+            isStale = isStale,
+            historyAnchor = historyAnchor,
+            market = market,
+            marketClosed = closed,
+            indicativeHistory = indicativeHistory,
+        )
+    }
+
     /** True when the widget displays the indicative index price instead of the contract last trade. */
     fun usesIndicativePrice(ticker: Ticker?, market: Market?): Boolean =
         market?.tradingSchedule == MarketHours.TRADFI_SESSION && ticker?.indexPrice != null
@@ -261,9 +328,9 @@ internal object WidgetModelFactory {
     }
 
     /**
-     * Last resort for exchanges whose REST ticker carries neither a 24 h change nor a 24 h open
-     * (Kraken): measure across the 24 h sparkline window, whose first point is the real close of
-     * 24 h ago (`downsampleCloses` keeps the first sample exact).
+     * Last resort when a ticker carries neither a 24 h change nor a 24 h open: measure across
+     * the 24 h sparkline window, whose first point is the real close of 24 h ago
+     * (`downsampleCloses` keeps the first sample exact).
      */
     private fun windowChangePct(price: Double, historyAnchor: Double?): Double? {
         val first = historyAnchor ?: return null

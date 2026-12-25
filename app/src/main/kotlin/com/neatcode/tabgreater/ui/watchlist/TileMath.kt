@@ -176,8 +176,8 @@ private fun windowAbsChange(spark: Sparkline?, current: Double? = spark?.lastClo
  * price basis.
  *
  * The bar at the right-hand edge is still forming — its close *is* the live quote — but it only
- * moves when the exchange pushes a kline, which on Kraken waits for the pair's next trade and on
- * MEXC for the next 60 s poll, so the mini-chart can sit frozen next to a price that is moving.
+ * moves when the exchange pushes a kline or the next candle refresh runs, so without grafting the
+ * mini-chart can sit frozen next to a price that is moving.
  * [Sparkline.high] and [Sparkline.low] are widened with it, so a tile can never print a price
  * outside its own range; [Sparkline.firstClose] and [Sparkline.volume] belong to the closed bars
  * and are left alone.

@@ -175,7 +175,7 @@ object TickerModeCalculator {
      *
      * [LiveTickerService] drives its socket collection off this value alone, `distinctUntilChanged`.
      * A stream is reference counted, so cancelling the collector drops the refcount to zero and the
-     * next collector pays for a fresh TLS handshake (plus KuCoin's token round-trip) — which is why
+     * next collector pays for a fresh TLS handshake and resubscription round-trip — which is why
      * every input that does *not* change this set must leave the collection running.
      */
     fun socketKeys(

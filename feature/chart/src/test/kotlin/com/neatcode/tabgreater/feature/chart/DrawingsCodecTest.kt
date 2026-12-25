@@ -120,12 +120,12 @@ class DrawingsCodecTest {
     @Test
     fun `a drawingsChanged payload names its market and carries sanitised drawings`() {
         val payload = Json.parseToJsonElement(
-            """{"exchange":"kraken","ticker":"BTC/EUR","drawings":[""" +
+            """{"exchange":"gate","ticker":"BTC/EUR","drawings":[""" +
                 DrawingsCodec.encode(listOf(segment)).drop(1).dropLast(1) +
                 """,{"name":"spaceship","points":[{"timestamp":1,"value":2}]}]}""",
         ).jsonObject
 
-        assertEquals(DrawingsPayload("kraken", "BTC/EUR", listOf(segment)), DrawingsCodec.decodePayload(payload))
+        assertEquals(DrawingsPayload("gate", "BTC/EUR", listOf(segment)), DrawingsCodec.decodePayload(payload))
     }
 
     @Test
@@ -133,8 +133,8 @@ class DrawingsCodecTest {
         fun parse(raw: String) = DrawingsCodec.decodePayload(Json.parseToJsonElement(raw).jsonObject)
 
         assertNull(parse("""{"ticker":"BTC/EUR","drawings":[]}"""))
-        assertNull(parse("""{"exchange":"kraken","ticker":7,"drawings":[]}"""))
-        assertEquals(DrawingsPayload("kraken", "BTC/EUR"), parse("""{"exchange":"kraken","ticker":"BTC/EUR"}"""))
+        assertNull(parse("""{"exchange":"gate","ticker":7,"drawings":[]}"""))
+        assertEquals(DrawingsPayload("gate", "BTC/EUR"), parse("""{"exchange":"gate","ticker":"BTC/EUR"}"""))
     }
 
     @Test

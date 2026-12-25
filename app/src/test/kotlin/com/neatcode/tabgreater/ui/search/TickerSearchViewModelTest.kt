@@ -29,6 +29,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.Locale
 
 /** Search, filters, selection and incremental paging across the full market catalogue. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -344,9 +345,9 @@ class TickerSearchViewModelTest {
                     nativeSymbol = if (side == "YES") "#372750" else "#372751",
                     pricePrecision = 3,
                     instrumentKind = InstrumentKind.OUTCOME,
-                    displayName = "Will Team A win? · ${side.lowercase().replaceFirstChar(Char::uppercase)}",
+                    displayName = "Will Team A win? · ${side.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase(Locale.ROOT) }}",
                     description = "Will Team A win?",
-                    outcomeSide = side.lowercase().replaceFirstChar(Char::uppercase),
+                    outcomeSide = side.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase(Locale.ROOT) },
                     outcomeId = "37275",
                 ),
             )
@@ -362,9 +363,9 @@ class TickerSearchViewModelTest {
                         nativeSymbol = "#${index}${if (side == "YES") 0 else 1}",
                         pricePrecision = 3,
                         instrumentKind = InstrumentKind.OUTCOME,
-                        displayName = "Event $index · ${side.lowercase().replaceFirstChar(Char::uppercase)}",
+                        displayName = "Event $index · ${side.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase(Locale.ROOT) }}",
                         description = "Event $index",
-                        outcomeSide = side.lowercase().replaceFirstChar(Char::uppercase),
+                        outcomeSide = side.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase(Locale.ROOT) },
                         outcomeId = index.toString(),
                     ),
                 )

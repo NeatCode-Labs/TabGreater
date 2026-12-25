@@ -145,9 +145,9 @@ private fun LiveDiagnosticsState.clearErrorOf(what: String?): LiveDiagnosticsSta
     if (what != null && lastErrorWhat == what) copy(lastError = null, lastErrorWhat = null) else this
 
 /**
- * Deep links the Settings screen offers for the two OS-level knobs the live service depends on
- *. Both return `null` when the setting is already in the desired state or
- * the device has no such screen.
+ * Deep links the Settings screen offers for the battery-optimisation allowlist the live service
+ * uses in the FOSS flavor. [requestIgnoreBatteryOptimizations] returns `null` when the permission
+ * is absent or the setting is already in the desired state.
  */
 object LiveIntents {
 
@@ -184,15 +184,4 @@ object LiveIntents {
 
     /** Fallback list screen, for OEMs that suppress the one-tap dialog. */
     fun batteryOptimizationSettings(): Intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-
-    /** "Alarms & reminders" screen; `null` below Android 12 or when access is already granted. */
-    fun requestExactAlarmAccess(context: Context): Intent? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-        val alarms = context.getSystemService(android.app.AlarmManager::class.java) ?: return null
-        if (alarms.canScheduleExactAlarms()) return null
-        return Intent(
-            Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-            Uri.fromParts("package", context.packageName, null),
-        )
-    }
 }

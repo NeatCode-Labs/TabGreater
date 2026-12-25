@@ -54,9 +54,9 @@ import com.neatcode.tabgreater.core.model.TGDimens
  * The home-screen ticker widget: **one pair per widget**, configured with
  * [WidgetConfigActivity] and repainted by [GlanceWidgetRefresher].
  *
- * `provideGlance` reads the widget's Glance state and, for BingX, joins it with the live model
- * held by the refresher. After process death the launcher can draw the stored placeholder until
- * a new price arrives. The composition never reads Room or the network.
+ * `provideGlance` reads the widget's Glance state and renders the stored model directly. After
+ * process death the launcher draws the last saved snapshot until a new price arrives. The
+ * composition never reads Room or the network.
  *
  * `SizeMode.Exact`: `LocalSize.current` is the launcher's real slot, not a declared breakpoint, so
  * every home grid — the Pixel's and One UI's five-column one alike — gets the *same* picture,

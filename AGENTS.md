@@ -39,6 +39,11 @@ Package root: `com.neatcode.tabgreater`. Sources live under `src/main/kotlin`.
 - **No other product's assets or name** anywhere in code, comments, docs or screenshots. The app is an independent design.
 - Secrets never in git: `keystore.properties`, `*.jks`, `local.properties` are ignored. APKs are not committed. `docs/private/` is ignored.
 - Git author is always `NeatCode Labs <NeatCode-Labs@users.noreply.github.com>`.
+- **Zero-violation & simplicity policy**: Never add CSV import or BYOK (user API keys) to work around data/licensing gaps — the app must stay simple and work out of the box. Never integrate (and proactively cut if found) any source with unconfirmed or violated ToS/IP/redistribution rights (e.g. no Kraken without written consent, no KuCoin/MEXC/BingX, no Kaggle/HF/scraper reposts, no ICE DXY formula/replication, no third-party Refinitiv feeds).
+- **Locale-safe casing**: Always use `Locale.ROOT` for `.lowercase()` / `.uppercase()` on symbols, streams, `MarketKey`, search queries, and archive URLs (default locale breaks Turkish `tr_TR` `I`/`i`).
+- **Zero manual WakeLock**: Play's `specialUse` FGS declaration (`docs/private/google_play/fgs-special-use-declaration.txt`) explicitly states *"It takes no wake lock"*. Guarantee background reliability via pre-arming the next alarm before network I/O, `goAsync()` in broadcast receivers, `stopService` (never `startForegroundService(ACTION_STOP)`), and a WorkManager fallback in `play` flavor.
+- **Safe exchange retirement**: Whenever removing an exchange from `ExchangeId`, always ship: (1) a Room migration deleting retired keys from `watchlist_items` (with `position` re-indexing), `markets`, and `chart_drawings`; (2) Glance zombie-widget reset enumerating `glanceIds` before any `live.isEmpty()` early return + purging invalid `widget_configs`; and (3) startup cancellation/deletion of any legacy WorkManager jobs or cache DBs.
+- **Asset, manifest & CI hygiene**: Keep `abortOnError = true` in `:app` lint; keep `gradlew` executable in git (`100755`); inspect merged Android manifests with an XML parser (never raw `grep`, which matches XML comments); strip EXIF/JUMBF/C2PA metadata from public images in `art/`; never leave competitor names (e.g. `TradingView`) in `strings*.xml`.
 
 ## Workflow
 - Follow the active global `~/.codex/AGENTS.md` for Codex delegation, including whether to use subagents, how many to use, and each one's model and reasoning effort.
@@ -46,6 +51,7 @@ Package root: `com.neatcode.tabgreater`. Sources live under `src/main/kotlin`.
 - Verify on the emulator before calling a change done: `./gradlew assembleFossDebug`, `adb install -r`, `adb exec-out screencap -p`.
 - Donations (Ko-fi, Monero) are in both flavours (`ui/settings/Donate.kt`, `Donate.ENABLED`); they must never unlock anything or be tied to data.
 - F-Droid listing text lives in `metadata/en-US/` (fastlane layout, ≤ 8 `phoneScreenshots/`); add `changelogs/<versionCode>.txt` per release.
+- Google Play `Main store listing` full description is plain text: strip fastlane `<b>`/`</b>` tags from `metadata/en-US/full_description.txt` when updating Play Console.
 - Commits on `main`, English messages, `Co-Authored-By: Codex` footer. Push to `origin` (`https://github.com/NeatCode-Labs/TabGreater`).
 
 ## Quick commands

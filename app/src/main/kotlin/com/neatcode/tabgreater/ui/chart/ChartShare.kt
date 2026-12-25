@@ -66,7 +66,7 @@ internal object ChartShare {
     private val footerStamp: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)
 
     /**
-     * `TabGreater_KRAKEN_BTC-EUR_1D_20260823-155230.png` — no `/` or `:` (illegal in a file name), and
+     * `TabGreater_BINANCE_BTC-EUR_1D_20260823-155230.png` — no `/` or `:` (illegal in a file name), and
      * down to the second. The image writer handles captures during the same second.
      */
     fun fileName(key: MarketKey, timeframe: Timeframe, now: Long, zone: ZoneId): String {
@@ -75,7 +75,7 @@ internal object ChartShare {
         return "TabGreater_${key.exchange.displayName.uppercase(Locale.ROOT)}_${pair}_${timeframe.label}_$stamp.png"
     }
 
-    /** The footer's right-hand text: `KRAKEN · BTC/EUR · 1D · 2026-08-23 15:52`. */
+    /** The footer's right-hand text: `BINANCE · BTC/EUR · 1D · 2026-08-23 15:52`. */
     fun footerText(key: MarketKey, timeframe: Timeframe, now: Long, zone: ZoneId, marketLabel: String = key.fallbackLabel): String {
         val stamp = footerStamp.format(Instant.ofEpochMilli(now).atZone(zone))
         return "${key.exchange.displayName.uppercase(Locale.ROOT)} · $marketLabel · ${timeframe.label} · $stamp"

@@ -249,7 +249,7 @@ class WidgetRenderModelTest {
 
     @Test
     fun `change falls back to the 24h window when the ticker carries neither percentage nor open`() {
-        // Kraken over REST: `o` is today's open, so the adapter sends no 24 h figures at all.
+        // Ticker snapshot carrying neither 24 h change nor 24 h open falls back to the sparkline window.
         val model = build(ticker(last = 110.0, changePct = null, open = null), spark = listOf(100f, 104f, 108f))
 
         assertEquals("+10.00%", model.change)

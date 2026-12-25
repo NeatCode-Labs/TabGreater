@@ -5,6 +5,7 @@ import com.neatcode.tabgreater.core.model.SortMode
 import com.neatcode.tabgreater.core.model.WatchlistItem
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.util.Locale
 
 /** The five sort modes behind the third chip, including how they treat ties and missing data. */
 class TileSortingTest {
@@ -86,7 +87,7 @@ class TileSortingTest {
             tile = TileUiState(
                 itemId = id,
                 key = marketKey,
-                exchangeLabel = marketKey.exchange.displayName.uppercase(),
+                exchangeLabel = marketKey.exchange.displayName.uppercase(Locale.ROOT),
                 pair = marketKey.pair,
                 priceText = null,
                 changeText = null,

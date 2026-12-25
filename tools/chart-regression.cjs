@@ -272,14 +272,14 @@ const tests = [
     const req = await f.swap(A, HOUR);
     await f.page.evaluate(id => Native.onmessage({data:JSON.stringify({id, error:'limit',
       failureKind:'RATE_LIMITED',retryable:true,retryAfterMs:1200})}),req.id);
-    await f.swap({...A,archiveLabel:'DXY index archive'}, DAY, true, true);
+    await f.swap({...A,archiveLabel:'Broad USD archive'}, DAY, true, true);
     const points = indexSamples('day',100);
     await f.reply((await f.requests('getArchive')).at(-1),
       {source:'Federal Reserve',through:points.at(-1).timestamp,points});
     await paint(f.page);
     assert.equal((await f.data()).at(-1).archiveSource,'Federal Reserve');
     assert.equal(await f.page.evaluate(() => testChart.getStyles().candle.tooltip.title.template),
-      'DXY index archive · 1D · UTC');
+      'Broad USD archive · 1D · UTC');
     await f.page.waitForTimeout(1400);
     assert.equal((await f.requests('getBars')).length,1);
     assert.equal((await f.requests('subscribeBar')).length,0);
@@ -1144,7 +1144,7 @@ const tests = [
   }],
   ['exchange and native instrument identity are part of the series identity', async f => {
     await f.load();
-    await f.swap({ ...A, exchange: 'mexc' });
+    await f.swap({ ...A, exchange: 'hyperliquid' });
     assert.deepEqual(await f.data(), []);
     await f.load();
     await f.swap({ ...A, instId: 'replacement_instrument' });

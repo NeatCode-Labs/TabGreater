@@ -6,6 +6,7 @@ import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
 import com.neatcode.tabgreater.core.model.Market
 import com.neatcode.tabgreater.core.model.MarketKey
+import java.util.Locale
 
 data class SearchPageCall(
     val query: String,
@@ -26,11 +27,11 @@ class FakeMarketRepository(
     val searchPageRequests = mutableListOf<SearchPageCall>()
     var onRefreshMarket: suspend (ExchangeId, Boolean) -> Unit = { _, _ -> }
     var onNextDailyOutcomeMarket: suspend (Market, Long) -> Market? = { current, now ->
-        val side = current.outcomeSide?.trim()?.lowercase()
+        val side = current.outcomeSide?.trim()?.lowercase(Locale.ROOT)
         val candidates = markets.values.filter { candidate ->
             candidate.key != current.key && candidate.exchange == current.exchange && candidate.quote == current.quote &&
                 candidate.rolloverSeriesId == current.rolloverSeriesId && candidate.instrumentKind == InstrumentKind.OUTCOME &&
-                candidate.active && candidate.outcomeSide?.trim()?.lowercase() == side &&
+                candidate.active && candidate.outcomeSide?.trim()?.lowercase(Locale.ROOT) == side &&
                 candidate.expiresAt?.let { it > now && it > (current.expiresAt ?: Long.MAX_VALUE) } == true &&
                 !candidate.outcomeId.isNullOrBlank()
         }

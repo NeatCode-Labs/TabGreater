@@ -30,7 +30,7 @@ jobs:
       - name: Run unit tests and lint
         run: |
           chmod +x gradlew
-          ./gradlew test :app:lintFossDebug :app:lintPlayDebug :widget:lintDebug
+          ./gradlew test :app:lintFossDebug :app:lintPlayDebug :core:data:lintDebug :core:live:lintDebug :widget:lintDebug
 
       - name: Merge play release manifest
         run: ./gradlew :app:processPlayReleaseMainManifest

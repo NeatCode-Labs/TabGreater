@@ -9,7 +9,7 @@ import java.time.temporal.TemporalAdjusters
 
 /**
  * Client-side bar aggregation for timeframes an exchange does not serve natively
- * (of the supported exchanges only Kraken is missing one: it has no 1M bars).
+ * (for example, monthly `1M` bars on exchanges whose REST API serves up to `1W` or `1D`).
  *
  * Bucket boundaries follow the convention every supported exchange uses for its native bars:
  * intraday and daily buckets are multiples of the bar length since the Unix epoch (UTC), weekly

@@ -9,7 +9,6 @@ android {
 
     defaultConfig {
         minSdk = libs.versions.minSdk.get().toInt()
-        consumerProguardFiles("consumer-rules.pro")
     }
 
     buildTypes {
@@ -21,6 +20,10 @@ android {
     testOptions {
         // Android logging is a no-op in JVM tests of repository failure paths.
         unitTests.isReturnDefaultValues = true
+    }
+
+    lint {
+        abortOnError = true
     }
 }
 
@@ -46,5 +49,4 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation(libs.turbine)
 }

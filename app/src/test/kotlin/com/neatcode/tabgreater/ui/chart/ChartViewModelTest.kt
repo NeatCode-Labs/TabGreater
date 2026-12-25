@@ -128,7 +128,7 @@ class ChartViewModelTest {
 
     @Test
     fun `a ticker without a 24h figure takes the change from the sparkline window`() = runTest(dispatcher) {
-        // Kraken over REST: today's open is not a 24 h open, so the adapter sends neither field.
+        // Ticker snapshot without 24 h change or 24 h open falls back to the sparkline window.
         live.tickers.value = mapOf(key to Ticker(key = key, last = 110.0, timestamp = 1L))
         sparklines.setPoints(key, 100f, 104f, 110f)
         val viewModel = viewModel()
