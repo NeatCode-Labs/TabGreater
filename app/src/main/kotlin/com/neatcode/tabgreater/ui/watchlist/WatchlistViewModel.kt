@@ -116,6 +116,12 @@ class WatchlistViewModel(
     fun onBackground() {
         foreground = false
         foregroundState.value = false
+        if (refreshUi.value.reconnecting) {
+            // Do not retry in the background. Re-evaluate the visible list on return,
+            // when the network may have changed again.
+            cancelPriceRefresh()
+            refreshUi.update { it.copy(connection = null, outage = it.outage?.copy(reconnectKeys = null)) }
+        }
         endRecovery(recoveryGeneration)
     }
 
@@ -391,6 +397,8 @@ class WatchlistViewModel(
                 requestedKeys.isEmpty() -> PriceRefreshStatus.UNAVAILABLE
                 connection?.preventsUpdates == true || hasError -> PriceRefreshStatus.ERROR
                 waitingForNetwork -> PriceRefreshStatus.STALE
+                // The live feed may confirm the entire list before the snapshot returns.
+                reconnecting && issues.isEmpty() -> PriceRefreshStatus.CURRENT
                 reconnecting || (refreshing && refresh.recovering) -> PriceRefreshStatus.REFRESHING
                 issues.isEmpty() -> PriceRefreshStatus.CURRENT
                 refresh.recovering || firstLoad -> PriceRefreshStatus.REFRESHING

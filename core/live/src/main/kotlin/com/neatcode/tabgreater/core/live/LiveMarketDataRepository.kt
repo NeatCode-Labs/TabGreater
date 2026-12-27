@@ -41,6 +41,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 
 private val monotonicClock: () -> Long = SystemClock::elapsedRealtime
@@ -180,20 +183,38 @@ class LiveMarketDataRepository(
     override suspend fun refresh(keys: Collection<MarketKey>) { refreshResult(keys) }
 
     override suspend fun refreshAfterReconnect(keys: Set<MarketKey>, disconnectedAtMs: Long): RefreshResult {
-        val now = elapsed()
-        val wanted = keys.filterTo(linkedSetOf()) { key ->
+        fun needsPrice(key: MarketKey): Boolean {
             val state = currentState(key)
-            (retryNotBefore[key] ?: 0L) <= now &&
+            return (retryNotBefore[key] ?: 0L) <= elapsed() &&
                 state?.failure !in NON_RETRYABLE_FAILURES &&
                 state?.failure != ExchangeFailureKind.MARKET_PAUSED && state?.ticker?.tradingPaused != true &&
                 state?.freshness != PriceFreshness.MARKET_CLOSED &&
                 (state?.failure != null || state?.confirmedAfter(disconnectedAtMs) != true)
         }
+        val wanted = keys.filterTo(linkedSetOf(), ::needsPrice)
         // A sleeping socket may otherwise wait up to a minute. Leave streams which already
         // resumed alone. The regular subscription tracker still owns all exchange subscriptions.
         scheduleRestart(wanted.mapTo(mutableSetOf()) { it.exchange }, disconnectedAtMs)
-        // Bypass only the normal snapshot cooldown. Share any overlapping request.
-        return refreshResult(wanted)
+        // A shared request may have started on the lost network. Give only transport
+        // failures one more chance on the new route, never an HTTP refusal or a TLS error.
+        val first = refreshResult(wanted)
+        val interrupted = first.failures.filterValues {
+            it is UnknownHostException || it is SocketException || it is SocketTimeoutException
+        }.keys
+        if (interrupted.isEmpty()) return first
+        delay(RECONNECT_RETRY_MS)
+        val resumed = interrupted.filter { key ->
+            currentState(key)?.let { it.failure == null && it.confirmedAfter(disconnectedAtMs) } == true
+        }
+        val pending = interrupted.filter { key ->
+            currentState(key)?.failure == ExchangeFailureKind.TRANSIENT && needsPrice(key)
+        }
+        val retry = refreshResult(pending)
+        return RefreshResult(
+            successful = first.successful + resumed + retry.successful,
+            missing = first.missing + retry.missing,
+            failures = first.failures - resumed - pending + retry.failures,
+        )
     }
 
     override suspend fun refreshResult(keys: Collection<MarketKey>): RefreshResult = coroutineScope {
@@ -546,6 +567,7 @@ class LiveMarketDataRepository(
         const val MAX_CACHED_KEYS = 512
 
         const val RESTART_DEBOUNCE_MS = 300L
+        const val RECONNECT_RETRY_MS = 2_000L
         const val REST_COOLDOWN_MS = 60_000L
         const val PERIODIC_REFRESH_MS = 900_000L
         val RETRY_DELAYS_MS = longArrayOf(5_000, 10_000, 20_000, 40_000, 60_000)

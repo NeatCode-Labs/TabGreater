@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -1019,6 +1020,63 @@ class WatchlistPriceStatusTest {
         assertEquals(eth, vm.uiState.value.priceIssues.single().key)
         live.states.value = quotes.mapValues { it.value.copy(confirmedAtElapsedMs = 50) }
         runCurrent()
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+    }
+
+    @Test
+    fun `a fully confirmed live feed clears the spinner before a slow reconnect snapshot finishes`() = runTest(dispatcher) {
+        watchlists.addItems(watchlists.ensureDefault(), listOf(btc))
+        val quote = marketState(btc, 100.0, PriceFreshness.CURRENT)
+        live.states.value = mapOf(btc to quote)
+        val gate = CompletableDeferred<Unit>()
+        live.refreshResultHandler = {
+            gate.await()
+            RefreshResult(failures = mapOf(btc to UnknownHostException()))
+        }
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        vm.onPriceConnectionChanged(PriceConnection.OFFLINE, 20)
+        runCurrent()
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 30)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.REFRESHING, vm.uiState.value.priceRefreshStatus)
+        live.states.value = mapOf(btc to quote.copy(confirmedAtElapsedMs = 40))
+        runCurrent()
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+    }
+
+    @Test
+    fun `an unfinished reconnect is suspended on Home and checked again only on return`() = runTest(dispatcher) {
+        watchlists.addItems(watchlists.ensureDefault(), listOf(btc))
+        val quote = marketState(btc, 100.0, PriceFreshness.CURRENT)
+        live.states.value = mapOf(btc to quote)
+        var cancelled = false
+        live.refreshResultHandler = {
+            if (live.outages.size == 1) {
+                try { awaitCancellation() } finally { cancelled = true }
+            }
+            live.states.value = mapOf(btc to quote.copy(confirmedAtElapsedMs = 80))
+            RefreshResult(successful = setOf(btc))
+        }
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        vm.onPriceConnectionChanged(PriceConnection.AIRPLANE, 20)
+        runCurrent()
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 30)
+        runCurrent()
+        vm.onBackground()
+        advanceTimeBy(5_000)
+        assertTrue(cancelled)
+        assertEquals(listOf(20L), live.outages)
+        vm.onForeground()
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 70)
+        runCurrent()
+        assertEquals(listOf(20L, 20L), live.outages)
         assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
     }
 

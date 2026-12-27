@@ -389,6 +389,64 @@ class LiveMarketRecoveryTest {
         observer.cancelAndJoin()
     }
 
+    @Test fun `reconnect retries a failed network lookup once and only for the unconfirmed price`() = runTest {
+        val adapter = Adapter().apply {
+            batchResponse = { markets ->
+                if (calls == 1) {
+                    TickerBatch(mapOf(key to price(10.0)), mapOf(other to UnknownHostException()))
+                } else {
+                    assertEquals(listOf(other), markets.map { it.key })
+                    TickerBatch(mapOf(other to Ticker(other, 20.0, timestamp = 100)), emptyMap())
+                }
+            }
+        }
+        val repo = repo(Dao(), adapter)
+        advanceTimeBy(100)
+        val keys = setOf(key, other)
+        val result = async { repo.refreshAfterReconnect(keys, 50) }
+        runCurrent()
+        assertEquals(1, adapter.calls)
+        assertEquals(PriceRequestProblem.DNS, repo.currentState(other)?.requestProblem)
+        assertEquals(keys, result.await().successful)
+        assertEquals(2, adapter.calls)
+        assertTrue(testScheduler.currentTime in 1_100..5_100)
+        assertNull(repo.currentState(other)?.failure)
+    }
+
+    @Test fun `live confirmation during a reconnect retry delay avoids another request`() = runTest {
+        val adapter = Adapter().apply {
+            response = { if (calls == 1) listOf(price(10.0)) else throw UnknownHostException() }
+        }
+        val repo = repo(Dao(), adapter)
+        val observer = backgroundScope.launch { repo.observeTickers(setOf(key)).collect() }
+        advanceTimeBy(500)
+        val reconnect = async { repo.refreshAfterReconnect(setOf(key), 400) }
+        runCurrent()
+        assertEquals(2, adapter.calls)
+        advanceTimeBy(600)
+        adapter.stream.emit(price(11.0))
+        runCurrent()
+        assertTrue(reconnect.await().complete)
+        assertEquals(2, adapter.calls)
+        assertEquals(11.0, repo.currentState(key)!!.ticker!!.last, 0.0)
+        observer.cancelAndJoin()
+    }
+
+    @Test fun `reconnect bounds transport retries and never retries a server refusal`() = runTest {
+        val adapter = Adapter().apply { response = { throw java.net.ConnectException() } }
+        val repo = repo(Dao(), adapter)
+        advanceTimeBy(100)
+        val result = repo.refreshAfterReconnect(setOf(key), 50)
+        assertEquals(2, adapter.calls)
+        assertTrue(result.failures[key] is java.net.ConnectException)
+        adapter.response = { throw ExchangeHttpException(adapter.id, 503, "not available", retryAfterMs = 30_000) }
+        repo.refreshAfterReconnect(setOf(key), 50)
+        assertEquals(3, adapter.calls)
+        assertEquals(PriceRequestProblem.SERVER, repo.currentState(key)?.requestProblem)
+        repo.refreshAfterReconnect(setOf(key), 50)
+        assertEquals(3, adapter.calls)
+    }
+
     @Test fun `reconnect respects server deadlines permanent refusals and pauses`() = runTest {
         val adapter = Adapter().apply {
             batchResponse = {
