@@ -5,6 +5,7 @@ import android.database.ContentObserver
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -36,11 +37,15 @@ internal fun priceConnection(
     validated: Boolean?,
     captivePortal: Boolean,
     blocked: Boolean,
+    vpnLinks: Collection<PriceConnection>? = null,
 ): PriceConnection? = when {
     blocked -> PriceConnection.BLOCKED
-    // Wi-Fi can work in airplane mode, including through a VPN.
-    !hasNetwork -> if (airplaneMode) PriceConnection.AIRPLANE else PriceConnection.OFFLINE
-    captivePortal -> PriceConnection.SIGN_IN
+    // A VPN can keep INTERNET and VALIDATED even with no network carrying its traffic.
+    // null means the default is not a VPN, or the passive listener is unavailable.
+    !hasNetwork || vpnLinks?.isEmpty() == true ->
+        if (airplaneMode) PriceConnection.AIRPLANE else PriceConnection.OFFLINE
+    captivePortal || vpnLinks?.all { it == PriceConnection.SIGN_IN } == true -> PriceConnection.SIGN_IN
+    vpnLinks != null && PriceConnection.ONLINE !in vpnLinks -> PriceConnection.UNVERIFIED
     validated == true -> PriceConnection.ONLINE
     validated == false -> PriceConnection.UNVERIFIED
     // An unknown capability during handover is not evidence that the phone is offline.
@@ -64,15 +69,48 @@ internal fun Context.observePriceConnection(): Flow<PriceConnection?> = callback
         false
     }
     var airplane = false
+    // Listen passively. Never request a network, bind traffic to it or bypass a VPN.
+    // Keep distinct entries so losing one SIM or Wi-Fi during handover cannot hide another.
+    val links = mutableMapOf<Network, PriceConnection>()
+    var observingLinks = false
+    var initialLinksPending = true
     fun publish() {
         if (!known) return
+        val vpn = observingLinks && caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        if (vpn && initialLinksPending && !blocked) return
         trySend(priceConnection(
             hasNetwork = current != null,
             airplaneMode = airplane,
             validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
             captivePortal = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true,
             blocked = blocked,
+            vpnLinks = if (vpn) links.values else null,
         ))
+    }
+    val linkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            links[network] = when {
+                networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) -> PriceConnection.SIGN_IN
+                networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> PriceConnection.ONLINE
+                else -> PriceConnection.UNVERIFIED
+            }
+            initialLinksPending = false
+            publish()
+        }
+
+        override fun onLost(network: Network) {
+            links.remove(network)
+            initialLinksPending = false
+            publish()
+        }
+    }
+    // A passive callback reports existing matches asynchronously, and sends nothing if
+    // there are none. Only the initial empty snapshot needs a grace period, never onLost.
+    val finishInitialLinks = Runnable {
+        if (initialLinksPending) {
+            initialLinksPending = false
+            publish()
+        }
     }
     val settings = object : ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) {
@@ -114,6 +152,14 @@ internal fun Context.observePriceConnection(): Flow<PriceConnection?> = callback
     val observingSettings = runCatching {
         contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.AIRPLANE_MODE_ON), false, settings)
     }.isSuccess
+    observingLinks = runCatching {
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        manager.registerNetworkCallback(request, linkCallback, handler)
+    }.isSuccess
+    if (observingLinks) handler.postDelayed(finishInitialLinks, INITIAL_LINKS_GRACE_MS)
     val observingNetwork = runCatching { manager.registerDefaultNetworkCallback(callback, handler) }.isSuccess
     try {
         airplane = airplaneMode()
@@ -125,7 +171,11 @@ internal fun Context.observePriceConnection(): Flow<PriceConnection?> = callback
         trySend(null)
     }
     awaitClose {
+        handler.removeCallbacks(finishInitialLinks)
+        if (observingLinks) runCatching { manager.unregisterNetworkCallback(linkCallback) }
         if (observingNetwork) runCatching { manager.unregisterNetworkCallback(callback) }
         if (observingSettings) runCatching { contentResolver.unregisterContentObserver(settings) }
     }
 }.flowOn(Dispatchers.Main.immediate).distinctUntilChanged()
+
+private const val INITIAL_LINKS_GRACE_MS = 300L

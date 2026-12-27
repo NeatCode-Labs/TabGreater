@@ -895,6 +895,54 @@ class WatchlistPriceStatusTest {
     }
 
     @Test
+    fun `persistent validated VPN follows its links and requires a fresh quote after the last one drops`() =
+        runTest(dispatcher) {
+            val main = watchlists.ensureDefault()
+            watchlists.addItems(main, listOf(btc))
+            val quote = marketState(btc, 100.0, PriceFreshness.CURRENT).copy(confirmedAtElapsedMs = 10L)
+            live.states.value = mapOf(btc to quote)
+            val gate = CompletableDeferred<Unit>()
+            live.refreshResultHandler = { keys ->
+                gate.await()
+                live.states.value = mapOf(btc to quote.copy(confirmedAtElapsedMs = 9_000L))
+                RefreshResult(successful = keys.toSet())
+            }
+            val vm = viewModel()
+            collectState(vm)
+            vm.onForeground()
+            fun report(at: Long, airplane: Boolean, vararg links: PriceConnection) {
+                val connection = priceConnection(true, airplane, true, false, false, links.asList())
+                vm.onPriceConnectionChanged(connection, at)
+                runCurrent()
+            }
+
+            report(20, false, PriceConnection.ONLINE)
+            // Android can notify the airplane toggle before disconnecting Wi-Fi.
+            report(30, true, PriceConnection.ONLINE)
+            assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+            report(40, true)
+            assertEquals(PriceRefreshStatus.ERROR, vm.uiState.value.priceRefreshStatus)
+            assertEquals(PriceConnection.AIRPLANE, vm.uiState.value.priceConnection)
+            advanceTimeBy(5_001)
+            assertEquals(PriceRefreshStatus.ERROR, vm.uiState.value.priceRefreshStatus)
+            report(6_000, false)
+            assertEquals(PriceConnection.OFFLINE, vm.uiState.value.priceConnection)
+            report(7_000, false, PriceConnection.UNVERIFIED)
+            assertEquals(PriceRefreshStatus.STALE, vm.uiState.value.priceRefreshStatus)
+            assertTrue(live.refreshRequests.isEmpty())
+
+            report(8_000, false, PriceConnection.ONLINE)
+            report(8_010, false, PriceConnection.ONLINE, PriceConnection.UNVERIFIED)
+            assertEquals(PriceRefreshStatus.REFRESHING, vm.uiState.value.priceRefreshStatus)
+            assertEquals(listOf(40L), live.outages)
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+            assertEquals(listOf(listOf(btc)), live.refreshRequests)
+            vm.onBackground()
+        }
+
+    @Test
     fun `a failed pair stays visible after reconnect until its own confirmation arrives`() = runTest(dispatcher) {
         val id = watchlists.ensureDefault()
         watchlists.addItems(id, listOf(btc, eth))

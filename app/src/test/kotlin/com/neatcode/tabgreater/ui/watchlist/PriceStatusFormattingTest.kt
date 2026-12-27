@@ -11,6 +11,36 @@ import com.neatcode.tabgreater.core.model.MarketKey
 class PriceStatusFormattingTest {
 
     @Test
+    fun `a validated VPN without an internet network cannot confirm prices`() {
+        fun state(airplane: Boolean, vararg links: PriceConnection) =
+            priceConnection(true, airplane, true, false, false, links.asList())
+
+        // A persistent VPN can keep the same Network, INTERNET and VALIDATED for this entire sequence.
+        assertEquals(PriceConnection.ONLINE, state(false, PriceConnection.ONLINE))
+        assertEquals(PriceConnection.AIRPLANE, state(true))
+        assertEquals(PriceConnection.OFFLINE, state(false))
+        assertEquals(PriceConnection.UNVERIFIED, state(false, PriceConnection.UNVERIFIED))
+        assertEquals(PriceConnection.ONLINE, state(false, PriceConnection.ONLINE))
+        // Wi-Fi can work through the VPN even while airplane mode stays on.
+        assertEquals(PriceConnection.ONLINE, state(true, PriceConnection.ONLINE))
+    }
+
+    @Test
+    fun `VPN handover preserves other internet links and portal or blocking notices`() {
+        val wifi = PriceConnection.ONLINE
+        val mobile = PriceConnection.UNVERIFIED
+        val portal = PriceConnection.SIGN_IN
+        assertEquals(PriceConnection.ONLINE, priceConnection(true, false, true, false, false, listOf(mobile, wifi)))
+        assertEquals(PriceConnection.ONLINE, priceConnection(true, false, true, false, false, listOf(wifi, portal)))
+        assertEquals(PriceConnection.SIGN_IN, priceConnection(true, false, true, false, false, listOf(portal)))
+        assertEquals(PriceConnection.SIGN_IN, priceConnection(true, false, true, true, false, listOf(wifi)))
+        assertEquals(PriceConnection.UNVERIFIED, priceConnection(true, false, false, false, false, listOf(wifi)))
+        assertEquals(PriceConnection.BLOCKED, priceConnection(true, false, true, false, true, listOf(wifi)))
+        assertEquals(PriceConnection.ONLINE, priceConnection(true, true, true, false, false, null))
+        assertEquals(null, priceConnection(true, false, null, false, false, listOf(wifi)))
+    }
+
+    @Test
     fun `airplane mode only explains the absence of a default network`() {
         fun state(network: Boolean, airplane: Boolean, validated: Boolean?, signIn: Boolean = false, blocked: Boolean = false) =
             priceConnection(network, airplane, validated, signIn, blocked)

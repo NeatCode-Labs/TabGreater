@@ -1,0 +1,3 @@
+TabGreater now detects when a VPN stays connected but loses internet access.
+• In airplane mode without Wi-Fi, the watchlist shows a warning right away.
+• You can keep using Wi-Fi in airplane mode. Once prices are confirmed, the green check returns automatically.

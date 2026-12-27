@@ -52,8 +52,9 @@ no backend, account, ads or tracking.
   perpetuals, outcomes and HIP-3 TradFi). Saved candle history displays while
   new data loads. After an import, empty tiles show **Loading** while the first
   price request runs. The header warns you as soon as the watchlist loses its
-  connection. When internet access returns, the app automatically checks the
-  open list, including when you return to the app. Tap the icon for **Price
+  connection, even if a VPN stays active. Wi-Fi can still carry price updates
+  in airplane mode. When internet access returns, the app automatically checks
+  the open list, including when you return to the app. Tap the icon for **Price
   status** to see a shared connection problem, check individual exchange errors
   or **Retry** if prices still need attention. Outside regular market hours,
   TradFi tiles show a neutral **Closed**
