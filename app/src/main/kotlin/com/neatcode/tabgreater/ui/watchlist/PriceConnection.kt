@@ -18,13 +18,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 
 /** Current device conditions are separate from the outcome of an earlier request. */
-internal enum class PriceConnection(@get:StringRes val label: Int, @get:StringRes val advice: Int) {
+enum class PriceConnection(@get:StringRes val label: Int, @get:StringRes val advice: Int) {
     ONLINE(R.string.price_back_online, R.string.price_back_online_detail),
     AIRPLANE(R.string.price_airplane, R.string.price_airplane_detail),
     OFFLINE(R.string.price_offline, R.string.price_offline_detail),
     SIGN_IN(R.string.price_sign_in, R.string.price_sign_in_detail),
     UNVERIFIED(R.string.price_unverified, R.string.price_unverified_detail),
-    BLOCKED(R.string.price_blocked, R.string.price_blocked_detail),
+    BLOCKED(R.string.price_blocked, R.string.price_blocked_detail);
+
+    /** Android not having verified a network yet is not proof of an outage. */
+    val preventsUpdates: Boolean get() = this != ONLINE && this != UNVERIFIED
 }
 
 internal fun priceConnection(
@@ -44,7 +47,7 @@ internal fun priceConnection(
     else -> null
 }
 
-/** Observe only while Price status is open. No probes, network names or background service. */
+/** Observe only while the watchlist is visible. No probes, network names or background service. */
 internal fun Context.observePriceConnection(): Flow<PriceConnection?> = callbackFlow {
     val manager = getSystemService(ConnectivityManager::class.java) ?: run {
         close()

@@ -48,6 +48,10 @@ interface MarketDataRepository {
     /** One REST round for the given keys (used when sockets are down or on foreground). */
     suspend fun refresh(keys: Collection<MarketKey>)
 
+    /** Reconfirm the visible list after a real outage, respecting exchange retry deadlines. */
+    suspend fun refreshAfterReconnect(keys: Set<MarketKey>, disconnectedAtMs: Long): RefreshResult =
+        refreshResult(keys)
+
     suspend fun refreshResult(keys: Collection<MarketKey>): RefreshResult {
         refresh(keys)
         return RefreshResult(successful = keys.toSet())

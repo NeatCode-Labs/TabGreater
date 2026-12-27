@@ -1,5 +1,6 @@
 package com.neatcode.tabgreater.ui.watchlist
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -103,9 +104,18 @@ fun WatchlistScreen(
     }
 
     BackHandler(enabled = state.isSelecting) { viewModel.clearSelection() }
-    LifecycleStartEffect(viewModel) {
+    val context = LocalContext.current.applicationContext
+    LifecycleStartEffect(viewModel, context) {
         viewModel.onForeground()
-        onStopOrDispose { viewModel.onBackground() }
+        val connection = scope.launch {
+            context.observePriceConnection().collect { state ->
+                viewModel.onPriceConnectionChanged(state, SystemClock.elapsedRealtime())
+            }
+        }
+        onStopOrDispose {
+            connection.cancel()
+            viewModel.onBackground()
+        }
     }
 
     Column(modifier.fillMaxSize().background(TG.Background)) {
@@ -120,7 +130,7 @@ fun WatchlistScreen(
             )
         } else {
             TGAppBar {
-                PriceStatusButton(state.priceRefreshStatus, onClick = { showPriceStatus = true })
+                PriceStatusButton(state.priceRefreshStatus, state.priceConnection) { showPriceStatus = true }
             }
         }
         WatchlistTabs(
@@ -203,12 +213,9 @@ fun WatchlistScreen(
     }
 
     if (showPriceStatus) {
-        val context = LocalContext.current.applicationContext
-        val connection by remember(context) { context.observePriceConnection() }
-            .collectAsStateWithLifecycle(initialValue = null)
         PriceStatusSheet(
             status = state.priceRefreshStatus,
-            connection = connection,
+            connection = state.priceConnection,
             issues = state.priceIssues,
             refreshInProgress = state.refreshInProgress,
             onRetry = viewModel::refresh,

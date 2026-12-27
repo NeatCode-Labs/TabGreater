@@ -117,6 +117,7 @@ data class WatchlistUiState(
     val liveStatus: LiveStatus = LiveStatus.CONNECTING,
     val priceRefreshStatus: PriceRefreshStatus = PriceRefreshStatus.EMPTY,
     val priceIssues: List<PriceRefreshIssue> = emptyList(),
+    val priceConnection: PriceConnection? = null,
     val refreshInProgress: Boolean = false,
     val shrinkZeros: Boolean = true,
     val selectedIds: Set<Long> = emptySet(),

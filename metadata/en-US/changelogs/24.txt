@@ -1,0 +1,4 @@
+The watchlist now warns you when you lose your connection.
+• Turn on airplane mode without Wi-Fi and the status icon changes without switching lists.
+• When internet access returns, TabGreater automatically checks the prices on your open watchlist, even if you stepped away from the app.
+• Tap the icon to see which prices still need attention.

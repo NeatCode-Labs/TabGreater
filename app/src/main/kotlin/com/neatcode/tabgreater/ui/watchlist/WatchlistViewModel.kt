@@ -105,7 +105,7 @@ class WatchlistViewModel(
     private val refreshUi = MutableStateFlow(RefreshUi())
     private var lastObservedPrices: Map<MarketKey, MarketState> = emptyMap()
 
-    /** The existing subscription performs catch-up; this only bounds its initial presentation. */
+    /** An ordinary foreground transition uses the existing price subscription. */
     fun onForeground() {
         if (foreground) return
         foreground = true
@@ -117,6 +117,29 @@ class WatchlistViewModel(
         foreground = false
         foregroundState.value = false
         endRecovery(recoveryGeneration)
+    }
+
+    /**
+     * Keep an outage across Home and intermediate, unvalidated networks. Only a verified
+     * return triggers a batch. Opening the sheet, rotating or switching tabs never does.
+     */
+    internal fun onPriceConnectionChanged(connection: PriceConnection?, elapsedMs: Long) {
+        if (!foreground) return
+        val before = refreshUi.value
+        if (connection == before.connection) return
+        val reconnect = before.disconnectedAtMs?.takeIf { connection == PriceConnection.ONLINE }
+        if (connection?.preventsUpdates == true || reconnect != null) cancelPriceRefresh()
+        refreshUi.update {
+            it.copy(
+                connection = connection,
+                disconnectedAtMs = when {
+                    connection?.preventsUpdates == true -> it.disconnectedAtMs ?: elapsedMs
+                    connection == PriceConnection.ONLINE -> null
+                    else -> it.disconnectedAtMs
+                },
+            )
+        }
+        if (reconnect != null) requestPrices(reconnect)
     }
 
     private fun beginRecovery(): Long {
@@ -255,7 +278,10 @@ class WatchlistViewModel(
                     .throttleTiles(
                         changed = { a, b -> a.ticker?.let { x -> b.ticker?.let { redrawsTile(x, it) } } ?: (a.ticker != b.ticker) },
                         alwaysChanged = { a, b ->
-                            a.freshness != b.freshness || a.failure != b.failure || a.loadingFirstPrice != b.loadingFirstPrice
+                            a.freshness != b.freshness || a.failure != b.failure || a.loadingFirstPrice != b.loadingFirstPrice ||
+                                refreshUi.value.disconnectedAtMs?.let { since ->
+                                    !a.confirmedAfter(since) && b.confirmedAfter(since)
+                                } == true
                         },
                     ) { refreshMs.value }
             }
@@ -328,6 +354,20 @@ class WatchlistViewModel(
         val issues = priceIssues(inputs, refresh, now)
         val requestedKeys = inputs.items.mapNotNullTo(HashSet()) { it.key }
         val refreshing = refresh.activeKeys.any { it in requestedKeys }
+        val reconnecting = refreshing && refresh.reconnecting
+        val connection = refresh.connection?.takeIf { requestedKeys.any { key -> inputs.checksPrice(key, now) } }
+        // Some networks (including VPNs) carry quotes while Android cannot validate them.
+        // Old cached confirmations cannot clear an outage, but fresh exchange replies can.
+        val waitingForNetwork = refresh.disconnectedAtMs?.let { since ->
+            requestedKeys.any { key ->
+                inputs.checksPrice(key, now) && inputs.tickers[key]?.confirmedAfter(since) != true
+            }
+        } == true
+        val hasError = issues.any { issue ->
+            issue.kind == PriceIssueKind.ERROR &&
+                (!reconnecting || issue.key !in refresh.activeKeys ||
+                    (issue.failure != null && issue.failure != ExchangeFailureKind.TRANSIENT))
+        }
         // Only a genuinely outstanding first load can outlast the short foreground grace.
         // One old price, a failed call or a missing result still needs attention.
         val firstLoad = !refreshing && issues.isNotEmpty() && issues.all {
@@ -350,13 +390,15 @@ class WatchlistViewModel(
             priceRefreshStatus = when {
                 inputs.items.isEmpty() -> PriceRefreshStatus.EMPTY
                 requestedKeys.isEmpty() -> PriceRefreshStatus.UNAVAILABLE
-                issues.any { it.kind == PriceIssueKind.ERROR } -> PriceRefreshStatus.ERROR
-                refreshing && refresh.recovering -> PriceRefreshStatus.REFRESHING
+                connection?.preventsUpdates == true || hasError -> PriceRefreshStatus.ERROR
+                waitingForNetwork -> PriceRefreshStatus.STALE
+                reconnecting || (refreshing && refresh.recovering) -> PriceRefreshStatus.REFRESHING
                 issues.isEmpty() -> PriceRefreshStatus.CURRENT
                 refresh.recovering || firstLoad -> PriceRefreshStatus.REFRESHING
                 else -> PriceRefreshStatus.STALE
             },
             priceIssues = issues,
+            priceConnection = connection,
             refreshInProgress = refreshing || firstLoad,
             shrinkZeros = extras.shrinkZeros,
             selectedIds = pruneSelection(extras.selected, tiles),
@@ -619,43 +661,56 @@ class WatchlistViewModel(
         refreshRequestGeneration++
         refreshJob = null
         job.cancel()
-        refreshUi.update { it.copy(activeKeys = emptySet()) }
+        refreshUi.update { it.copy(activeKeys = emptySet(), reconnecting = false) }
         activeRefreshRecoveryGeneration?.let(::endRecovery)
         activeRefreshRecoveryGeneration = null
     }
 
-    fun refresh() {
+    fun refresh() = requestPrices(disconnectedAtMs = null)
+
+    private fun requestPrices(disconnectedAtMs: Long?) {
         if (refreshJob?.isActive == true) return
         val requestId = ++refreshRequestGeneration
         refreshJob = viewModelScope.launch {
             val state = uiState.value
             val keys = state.tiles.mapNotNullTo(LinkedHashSet()) { it.key }
             if (keys.isEmpty()) return@launch
-            refreshHistoryJob?.cancel()
+            val automatic = disconnectedAtMs != null
+            if (!automatic) refreshHistoryJob?.cancel()
             val generation = beginRecovery()
             activeRefreshRecoveryGeneration = generation
-            refreshUi.update { it.copy(activeKeys = keys, failedAtConfirmation = it.failedAtConfirmation - keys) }
+            refreshUi.update {
+                it.copy(
+                    activeKeys = keys,
+                    reconnecting = automatic,
+                    failedAtConfirmation = if (automatic) it.failedAtConfirmation else it.failedAtConfirmation - keys,
+                )
+            }
             try {
-                keys.map { it.exchange }.distinct().forEach { com.neatcode.tabgreater.core.exchange.ExchangeRequests.retry(it) }
-                val result = marketDataRepository.refreshResult(keys)
+                val result = if (disconnectedAtMs != null) {
+                    marketDataRepository.refreshAfterReconnect(keys, disconnectedAtMs)
+                } else {
+                    keys.map { it.exchange }.distinct().forEach { com.neatcode.tabgreater.core.exchange.ExchangeRequests.retry(it) }
+                    marketDataRepository.refreshResult(keys)
+                }
                 if (requestId == refreshRequestGeneration) {
-                    recordRefreshFailures(result.missing.associateWith { null } + result.failures)
+                    recordRefreshFailures(result.missing.associateWith { null } + result.failures, disconnectedAtMs)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (requestId == refreshRequestGeneration) {
                     Log.w(TAG, "price refresh failed", e)
-                    recordRefreshFailures(keys.associateWith { e })
+                    recordRefreshFailures(keys.associateWith { e }, disconnectedAtMs)
                 }
             } finally {
                 if (requestId == refreshRequestGeneration) {
-                    refreshUi.update { it.copy(activeKeys = emptySet()) }
+                    refreshUi.update { it.copy(activeKeys = emptySet(), reconnecting = false) }
                     if (activeRefreshRecoveryGeneration == generation) activeRefreshRecoveryGeneration = null
                     endRecovery(generation)
                 }
             }
-            if (requestId != refreshRequestGeneration) return@launch
+            if (automatic || requestId != refreshRequestGeneration) return@launch
             // Candle work must not hold the price action busy after its request has completed.
             refreshHistoryJob = viewModelScope.launch {
                 try { sparklineRepository.refresh(keys, state.period) }
@@ -665,10 +720,12 @@ class WatchlistViewModel(
         }
     }
 
-    private fun recordRefreshFailures(failures: Map<MarketKey, Throwable?>) {
-        val confirmations = failures.mapValues { (key, failure) ->
+    private fun recordRefreshFailures(failures: Map<MarketKey, Throwable?>, disconnectedAtMs: Long?) {
+        val confirmations = failures.mapNotNull { (key, failure) ->
             val state = marketDataRepository.currentState(key) ?: lastObservedPrices[key]
-            FailedRefreshMarker(
+            // A live confirmation can beat a slow reconnect snapshot, including at the same price.
+            if (disconnectedAtMs != null && state?.confirmedAfter(disconnectedAtMs) == true) return@mapNotNull null
+            key to FailedRefreshMarker(
                 confirmedAtElapsedMs = state?.confirmedAtElapsedMs,
                 tradeTimestamp = state?.ticker?.timestamp,
                 tradePrice = state?.ticker?.last,
@@ -676,7 +733,9 @@ class WatchlistViewModel(
                 requestProblem = failure?.priceRequestProblem(),
             )
         }
-        refreshUi.update { it.copy(failedAtConfirmation = it.failedAtConfirmation + confirmations) }
+        if (confirmations.isNotEmpty()) {
+            refreshUi.update { it.copy(failedAtConfirmation = it.failedAtConfirmation + confirmations) }
+        }
     }
 
     // ---- Selection mode --------------------------------------------------------------------
@@ -971,6 +1030,9 @@ private data class SparklineInputs(
 
 
 private data class RefreshUi(
+    val connection: PriceConnection? = null,
+    val disconnectedAtMs: Long? = null,
+    val reconnecting: Boolean = false,
     val recovering: Boolean = false,
     val lastDailyExpiry: Long? = null,
     val activeKeys: Set<MarketKey> = emptySet(),
@@ -1012,16 +1074,20 @@ private fun hasConfirmationAfterFailure(
 
 private fun Market.dailyContractEnded(now: Long): Boolean = rolloverSeriesId != null && expiresAt?.let { it <= now } == true
 
+/** Closed, paused and ended markets can retain a final quote without an active price warning. */
+private fun TileInputs.checksPrice(key: MarketKey, now: Long): Boolean {
+    if (markets[key]?.market?.let { !it.active || it.dailyContractEnded(now) } == true) return false
+    val state = tickers[key]
+    return state?.freshness != PriceFreshness.MARKET_CLOSED &&
+        state?.failure != ExchangeFailureKind.MARKET_PAUSED && state?.ticker?.tradingPaused != true
+}
+
 private fun priceIssues(inputs: TileInputs, refresh: RefreshUi, now: Long): List<PriceRefreshIssue> =
     inputs.items.distinctBy { it.key }.mapNotNull { item ->
         val key = item.key ?: return@mapNotNull null
-        // A source-confirmed inactive listing can retain its final quote, but it should not keep
-        // the active-price health indicator in a warning state.
+        if (!inputs.checksPrice(key, now)) return@mapNotNull null
         val cardMarket = inputs.markets[key]
-        if (cardMarket?.market?.let { !it.active || it.dailyContractEnded(now) } == true) return@mapNotNull null
         val state = inputs.tickers[key]
-        if (state?.freshness == PriceFreshness.MARKET_CLOSED) return@mapNotNull null
-        if (state?.failure == ExchangeFailureKind.MARKET_PAUSED || state?.ticker?.tradingPaused == true) return@mapNotNull null
         val marker = refresh.failedAtConfirmation[key]?.takeUnless {
             state != null && hasConfirmationAfterFailure(key, state, it)
         }

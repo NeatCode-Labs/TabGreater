@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -55,6 +56,31 @@ class PriceStatusUiTest {
             assertEquals(contentBounds, content.fetchSemanticsNode().boundsInRoot)
         }
         compose.runOnIdle { assertEquals(PriceRefreshStatus.entries.size, clicks) }
+    }
+
+    @Test fun headerAnnouncesTheCurrentNetworkProblemWithoutOpeningDetails() {
+        val status = mutableStateOf(PriceRefreshStatus.CURRENT)
+        val network = mutableStateOf(PriceConnection.ONLINE)
+        compose.setContent {
+            TabGreaterTheme { PriceStatusButton(status.value, network.value) {} }
+        }
+        val button = compose.onNodeWithContentDescription("Show price status")
+        fun description() = button.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        assertEquals("Prices confirmed", description())
+        compose.runOnIdle {
+            network.value = PriceConnection.AIRPLANE
+            status.value = PriceRefreshStatus.ERROR
+        }
+        assertEquals("Airplane mode is on", description())
+        compose.runOnIdle { network.value = PriceConnection.OFFLINE }
+        assertEquals("No network connection", description())
+        compose.runOnIdle {
+            network.value = PriceConnection.ONLINE
+            status.value = PriceRefreshStatus.REFRESHING
+        }
+        assertEquals("Refreshing prices…", description())
+        compose.runOnIdle { status.value = PriceRefreshStatus.CURRENT }
+        assertEquals("Prices confirmed", description())
     }
 
     @Test fun longPressExplainsTheIconWithoutOpeningDetails() {

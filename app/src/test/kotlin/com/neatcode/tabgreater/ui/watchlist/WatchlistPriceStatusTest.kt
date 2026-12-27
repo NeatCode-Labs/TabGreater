@@ -831,6 +831,232 @@ class WatchlistPriceStatusTest {
         vm.onBackground()
     }
 
+    @Test
+    fun `airplane mode overrides recent quotes immediately and checks once after Home`() = runTest(dispatcher) {
+        val id = watchlists.ensureDefault()
+        watchlists.addItems(id, listOf(btc, eth))
+        settings.setWatchlistRefreshMs(10_000)
+        val quotes = listOf(btc, eth).associateWith { marketState(it, 100.0, PriceFreshness.CURRENT) }
+        live.states.value = quotes
+        val gate = CompletableDeferred<Unit>()
+        live.refreshResultHandler = { keys ->
+            gate.await()
+            live.states.value = quotes.mapValues { it.value.copy(confirmedAtElapsedMs = 81_000) }
+            RefreshResult(successful = keys.toSet())
+        }
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 100)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+        assertTrue(live.refreshRequests.isEmpty())
+
+        vm.onPriceConnectionChanged(PriceConnection.OFFLINE, 200)
+        vm.onPriceConnectionChanged(PriceConnection.AIRPLANE, 210)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.ERROR, vm.uiState.value.priceRefreshStatus)
+        assertEquals(PriceConnection.AIRPLANE, vm.uiState.value.priceConnection)
+        assertEquals(listOf("100", "100"), vm.uiState.value.tiles.map { it.priceText })
+        assertTrue("A network transition is not an exchange failure", vm.uiState.value.priceIssues.isEmpty())
+        advanceTimeBy(75_000)
+        vm.onBackground()
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 76_000)
+        runCurrent()
+        assertTrue(live.refreshRequests.isEmpty())
+
+        vm.onForeground()
+        vm.onPriceConnectionChanged(null, 77_000)
+        vm.onPriceConnectionChanged(PriceConnection.UNVERIFIED, 78_000)
+        runCurrent()
+        assertTrue(live.refreshRequests.isEmpty())
+        assertEquals(PriceRefreshStatus.STALE, vm.uiState.value.priceRefreshStatus)
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 79_000)
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 79_010)
+        runCurrent()
+        assertEquals(listOf(200L), live.outages)
+        assertEquals(listOf(listOf(btc, eth)), live.refreshRequests)
+        assertEquals(PriceRefreshStatus.REFRESHING, vm.uiState.value.priceRefreshStatus)
+        advanceTimeBy(5_001)
+        runCurrent()
+        assertEquals("Network validation alone cannot confirm prices",
+            PriceRefreshStatus.REFRESHING, vm.uiState.value.priceRefreshStatus)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+        assertFalse(vm.uiState.value.refreshInProgress)
+        assertTrue("Recovery only requests prices", sparklines.refreshed.isEmpty())
+        vm.onBackground()
+        vm.onForeground()
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 90_000)
+        runCurrent()
+        assertEquals(1, live.refreshRequests.size)
+    }
+
+    @Test
+    fun `a failed pair stays visible after reconnect until its own confirmation arrives`() = runTest(dispatcher) {
+        val id = watchlists.ensureDefault()
+        watchlists.addItems(id, listOf(btc, eth))
+        val ok = marketState(btc, 100.0, PriceFreshness.CURRENT)
+        val bad = marketState(eth, 50.0, PriceFreshness.CURRENT, ExchangeFailureKind.TRANSIENT)
+        live.states.value = mapOf(btc to ok, eth to bad)
+        val wait = CompletableDeferred<Unit>()
+        live.refreshResultHandler = {
+            wait.await()
+            live.states.value = mapOf(btc to ok.copy(confirmedAtElapsedMs = 300), eth to bad)
+            RefreshResult(successful = setOf(btc), failures = mapOf(eth to SocketTimeoutException()))
+        }
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        vm.onPriceConnectionChanged(PriceConnection.AIRPLANE, 100)
+        runCurrent()
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 200)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.REFRESHING, vm.uiState.value.priceRefreshStatus)
+        wait.complete(Unit)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.ERROR, vm.uiState.value.priceRefreshStatus)
+        assertEquals(eth, vm.uiState.value.priceIssues.single().key)
+        live.states.value = live.states.value + (eth to bad.copy(failure = null, confirmedAtElapsedMs = 400))
+        runCurrent()
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+    }
+
+    @Test
+    fun `validation and ordinary handovers never launch extra requests and offline tab changes check only the active list`() =
+        runTest(dispatcher) {
+            val main = watchlists.ensureDefault()
+            val other = watchlists.createWatchlist("Other")
+            watchlists.addItems(main, listOf(btc))
+            watchlists.addItems(other, listOf(eth))
+            live.states.value = listOf(btc, eth).associateWith { marketState(it, 100.0, PriceFreshness.CURRENT) }
+            val vm = viewModel()
+            collectState(vm)
+            vm.onForeground()
+            runCurrent()
+            for (state in listOf(PriceConnection.UNVERIFIED, PriceConnection.ONLINE, null, PriceConnection.ONLINE)) {
+                vm.onPriceConnectionChanged(state, 10)
+                runCurrent()
+                assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+            }
+            vm.onPriceConnectionChanged(PriceConnection.BLOCKED, 20)
+            vm.selectWatchlist(other)
+            runCurrent()
+            assertEquals(PriceRefreshStatus.ERROR, vm.uiState.value.priceRefreshStatus)
+            vm.onPriceConnectionChanged(PriceConnection.SIGN_IN, 30)
+            runCurrent()
+            assertEquals(PriceConnection.SIGN_IN, vm.uiState.value.priceConnection)
+            assertTrue(live.refreshRequests.isEmpty())
+            vm.onPriceConnectionChanged(PriceConnection.ONLINE, 40)
+            runCurrent()
+            assertEquals(listOf(20L), live.outages)
+            assertEquals(listOf(listOf(eth)), live.refreshRequests)
+        }
+
+    @Test
+    fun `an empty list is still empty during an outage and does no recovery work`() = runTest(dispatcher) {
+        watchlists.ensureDefault()
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        vm.onPriceConnectionChanged(PriceConnection.AIRPLANE, 10)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.EMPTY, vm.uiState.value.priceRefreshStatus)
+        assertEquals(null, vm.uiState.value.priceConnection)
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 20)
+        runCurrent()
+        assertTrue(live.refreshRequests.isEmpty())
+        assertFalse(vm.uiState.value.refreshInProgress)
+    }
+
+    @Test
+    fun `an unverified network needs new confirmations but a working feed can prove recovery`() = runTest(dispatcher) {
+        val id = watchlists.ensureDefault()
+        watchlists.addItems(id, listOf(btc, eth))
+        val quotes = listOf(btc, eth).associateWith { marketState(it, 123.0, PriceFreshness.CURRENT) }
+        live.states.value = quotes
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        runCurrent()
+        vm.onPriceConnectionChanged(PriceConnection.AIRPLANE, 100)
+        vm.onPriceConnectionChanged(null, 120)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.STALE, vm.uiState.value.priceRefreshStatus)
+        vm.onPriceConnectionChanged(PriceConnection.UNVERIFIED, 130)
+        live.states.value = quotes + (btc to quotes.getValue(btc).copy(confirmedAtElapsedMs = 140))
+        runCurrent()
+        assertEquals(PriceRefreshStatus.STALE, vm.uiState.value.priceRefreshStatus)
+        live.states.value = quotes.mapValues { it.value.copy(confirmedAtElapsedMs = 150) }
+        runCurrent()
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+        assertTrue(live.refreshRequests.isEmpty())
+    }
+
+    @Test
+    fun `a late failed snapshot cannot undo a new live confirmation at the same price`() = runTest(dispatcher) {
+        val id = watchlists.ensureDefault()
+        watchlists.addItems(id, listOf(btc, eth))
+        val quotes = listOf(btc, eth).associateWith { marketState(it, 100.0, PriceFreshness.CURRENT) }
+        live.states.value = quotes
+        val gate = CompletableDeferred<Unit>()
+        live.refreshResultHandler = {
+            gate.await()
+            RefreshResult(missing = setOf(eth), failures = mapOf(btc to SocketTimeoutException()))
+        }
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        vm.onPriceConnectionChanged(PriceConnection.OFFLINE, 20)
+        runCurrent()
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 30)
+        runCurrent()
+        live.states.value = quotes + (btc to quotes.getValue(btc).copy(confirmedAtElapsedMs = 40))
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.ERROR, vm.uiState.value.priceRefreshStatus)
+        assertEquals(eth, vm.uiState.value.priceIssues.single().key)
+        live.states.value = quotes.mapValues { it.value.copy(confirmedAtElapsedMs = 50) }
+        runCurrent()
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+    }
+
+    @Test
+    fun `a second outage cancels the previous recovery without allowing a late error`() = runTest(dispatcher) {
+        watchlists.addItems(watchlists.ensureDefault(), listOf(btc))
+        val quote = marketState(btc, 100.0, PriceFreshness.CURRENT)
+        live.states.value = mapOf(btc to quote)
+        val delayed = CompletableDeferred<Unit>()
+        live.refreshResultHandler = {
+            if (live.outages.size == 1) {
+                withContext(NonCancellable) { delayed.await() }
+                RefreshResult(failures = mapOf(btc to UnknownHostException()))
+            } else {
+                live.states.value = mapOf(btc to quote.copy(confirmedAtElapsedMs = 60))
+                RefreshResult(successful = setOf(btc))
+            }
+        }
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        vm.onPriceConnectionChanged(PriceConnection.AIRPLANE, 20)
+        runCurrent()
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 30)
+        runCurrent()
+        assertTrue(vm.uiState.value.refreshInProgress)
+        vm.onPriceConnectionChanged(PriceConnection.OFFLINE, 40)
+        runCurrent()
+        assertEquals(PriceRefreshStatus.ERROR, vm.uiState.value.priceRefreshStatus)
+        vm.onPriceConnectionChanged(PriceConnection.ONLINE, 50)
+        runCurrent()
+        delayed.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(20L, 40L), live.outages)
+        assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+        assertFalse(vm.uiState.value.refreshInProgress)
+    }
+
     private fun marketState(
         key: MarketKey,
         price: Double,
@@ -867,6 +1093,13 @@ class WatchlistPriceStatusTest {
     private class StatusMarketDataRepository : MarketDataRepository by FakeMarketDataRepository() {
         val states = MutableStateFlow<Map<MarketKey, MarketState>>(emptyMap())
         val refreshRequests = mutableListOf<List<MarketKey>>()
+        val outages = mutableListOf<Long>()
+
+        override suspend fun refreshAfterReconnect(keys: Set<MarketKey>, disconnectedAtMs: Long): RefreshResult {
+            outages += disconnectedAtMs
+            return refreshResult(keys)
+        }
+
         var refreshResultHandler: suspend (List<MarketKey>) -> RefreshResult = { keys ->
             RefreshResult(successful = keys.toSet())
         }

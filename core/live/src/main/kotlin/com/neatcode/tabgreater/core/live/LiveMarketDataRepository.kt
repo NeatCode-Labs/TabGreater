@@ -179,6 +179,23 @@ class LiveMarketDataRepository(
 
     override suspend fun refresh(keys: Collection<MarketKey>) { refreshResult(keys) }
 
+    override suspend fun refreshAfterReconnect(keys: Set<MarketKey>, disconnectedAtMs: Long): RefreshResult {
+        val now = elapsed()
+        val wanted = keys.filterTo(linkedSetOf()) { key ->
+            val state = currentState(key)
+            (retryNotBefore[key] ?: 0L) <= now &&
+                state?.failure !in NON_RETRYABLE_FAILURES &&
+                state?.failure != ExchangeFailureKind.MARKET_PAUSED && state?.ticker?.tradingPaused != true &&
+                state?.freshness != PriceFreshness.MARKET_CLOSED &&
+                (state?.failure != null || state?.confirmedAfter(disconnectedAtMs) != true)
+        }
+        // A sleeping socket may otherwise wait up to a minute. Leave streams which already
+        // resumed alone. The regular subscription tracker still owns all exchange subscriptions.
+        scheduleRestart(wanted.mapTo(mutableSetOf()) { it.exchange }, disconnectedAtMs)
+        // Bypass only the normal snapshot cooldown. Share any overlapping request.
+        return refreshResult(wanted)
+    }
+
     override suspend fun refreshResult(keys: Collection<MarketKey>): RefreshResult = coroutineScope {
         val results = keys.distinct().groupBy { it.exchange }.map { (exchange, requested) -> async {
             restFlights.run(requested.toSet()) { owned ->
@@ -279,8 +296,11 @@ class LiveMarketDataRepository(
             }
             val wanted = due.filter { key ->
                 val state = currentState(key)
+                // A reconnect snapshot or live confirmation can resolve a scheduled retry.
+                val retry = attempts.getValue(key) > 0 && (state?.failure != null ||
+                    (state?.confirmedAtElapsedMs ?: Long.MIN_VALUE) < (lastAttempt[key] ?: current))
                 (key in initial || state?.failure !in NON_RETRYABLE_FAILURES) &&
-                    (attempts.getValue(key) > 0 || needsRestSnapshot(key))
+                    (retry || needsRestSnapshot(key))
             }
             initial.removeAll(due)
             val result = refreshResult(wanted)
@@ -380,23 +400,24 @@ class LiveMarketDataRepository(
     }
 
     /** Atomic debounced restart: concurrent calls cancel the superseded job cleanly. */
-    private fun scheduleRestart(exchanges: Set<ExchangeId>) {
+    private fun scheduleRestart(exchanges: Set<ExchangeId>, disconnectedAtMs: Long? = null) {
         for (exchange in exchanges) {
             restartJobs.compute(exchange) { _, previous ->
                 previous?.cancel()
                 scope.launch {
                     delay(RESTART_DEBOUNCE_MS)
-                    withContext(NonCancellable) { restartExchange(exchange) }
+                    withContext(NonCancellable) { restartExchange(exchange, disconnectedAtMs) }
                 }
             }
         }
     }
 
-    private suspend fun restartExchange(exchange: ExchangeId) {
+    private suspend fun restartExchange(exchange: ExchangeId, disconnectedAtMs: Long?) {
         jobsMutex.withLock {
             val keys = tracker.keysOf(exchange)
             val running = streamJobs[exchange]
-            if (running?.isActive == true && keys.isNotEmpty() && streamKeys[exchange] == keys) {
+            val stalled = disconnectedAtMs != null && (lastMessageAt[exchange] ?: Long.MIN_VALUE) <= disconnectedAtMs
+            if (!stalled && running?.isActive == true && keys.isNotEmpty() && streamKeys[exchange] == keys) {
                 return@withLock
             }
             streamJobs.remove(exchange)?.cancelAndJoin()

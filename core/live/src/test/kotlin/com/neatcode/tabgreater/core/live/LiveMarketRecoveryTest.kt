@@ -38,6 +38,7 @@ class LiveMarketRecoveryTest {
         var response: suspend (List<Market>) -> List<Ticker> = { emptyList() }
         var batchResponse: (suspend (List<Market>) -> TickerBatch)? = null
         var calls = 0
+        var streamStarts = 0
         override suspend fun listMarkets() = emptyList<Market>()
         override suspend fun fetchTickers(markets: List<Market>): List<Ticker> { calls++; return response(markets) }
         override suspend fun fetchTickerBatch(markets: List<Market>): TickerBatch {
@@ -46,7 +47,7 @@ class LiveMarketRecoveryTest {
             return batch(markets)
         }
         override suspend fun fetchOHLCV(market: Market, timeframe: Timeframe, endTime: Long?, limit: Int) = emptyList<Candle>()
-        override fun watchTickers(markets: List<Market>) = stream.filter { tick -> markets.any { it.key == tick.key } }
+        override fun watchTickers(markets: List<Market>) = stream.onStart { streamStarts++ }.filter { tick -> markets.any { it.key == tick.key } }
         override fun watchKlines(market: Market, timeframe: Timeframe) = emptyFlow<Candle>()
     }
     private fun TestScope.repo(dao: Dao, adapter: Adapter): LiveMarketDataRepository {
@@ -339,6 +340,82 @@ class LiveMarketRecoveryTest {
         second.join()
         assertEquals(1, adapter.calls)
         assertEquals(PriceFreshness.CURRENT, repo.currentState(key)!!.freshness)
+    }
+
+    @Test fun `reconnect checks the unconfirmed part of the list and keeps a resumed stream`() = runTest {
+        val batches = mutableListOf<Set<MarketKey>>()
+        val adapter = Adapter().apply {
+            response = { markets ->
+                batches += markets.mapTo(mutableSetOf()) { it.key }
+                markets.map { Ticker(it.key, 10.0, timestamp = 100) }
+            }
+        }
+        val repo = repo(Dao(), adapter)
+        val keys = setOf(key, other)
+        val observer = backgroundScope.launch { repo.observeTickers(keys).collect() }
+        advanceTimeBy(1_000)
+        assertEquals(1, adapter.streamStarts)
+        val loss = testScheduler.currentTime
+        advanceTimeBy(500)
+        adapter.stream.emit(price(11.0))
+        runCurrent()
+        repo.refreshAfterReconnect(keys, loss)
+        advanceTimeBy(1_000)
+        assertEquals(listOf(keys, setOf(other)), batches)
+        assertEquals(1, adapter.streamStarts)
+        assertEquals(11.0, repo.currentState(key)!!.ticker!!.last, 0.0)
+        assertTrue(repo.currentState(other)!!.confirmedAtElapsedMs!! > loss)
+        observer.cancelAndJoin()
+    }
+
+    @Test fun `reconnect wakes a stalled subscription and cancels redundant scheduled retries`() = runTest {
+        val adapter = Adapter().apply {
+            response = { throw UnknownHostException() }
+        }
+        val repo = repo(Dao(), adapter)
+        val observer = backgroundScope.launch { repo.observeTickers(setOf(key)).collect() }
+        advanceTimeBy(1_000)
+        assertEquals(PriceRequestProblem.DNS, repo.currentState(key)?.requestProblem)
+        assertEquals(1, adapter.streamStarts)
+        adapter.response = { listOf(price(10.0)) }
+        repo.refreshAfterReconnect(setOf(key), 500)
+        runCurrent()
+        assertEquals(PriceFreshness.CURRENT, repo.currentState(key)?.freshness)
+        assertNull(repo.currentState(key)?.failure)
+        advanceTimeBy(61_000)
+        assertEquals(2, adapter.calls)
+        assertEquals(2, adapter.streamStarts)
+        assertEquals(1, adapter.stream.subscriptionCount.value)
+        observer.cancelAndJoin()
+    }
+
+    @Test fun `reconnect respects server deadlines permanent refusals and pauses`() = runTest {
+        val adapter = Adapter().apply {
+            batchResponse = {
+                TickerBatch(emptyMap(), mapOf(
+                    key to ExchangeHttpException(id, 429, "slow down", retryAfterMs = 120_000),
+                    other to ExchangeHttpException(id, 451, "unavailable"),
+                ))
+            }
+        }
+        val repo = repo(Dao(), adapter)
+        val keys = setOf(key, other)
+        repo.refreshResult(keys)
+        advanceTimeBy(60_000)
+        repo.refreshAfterReconnect(keys, 1_000)
+        assertEquals(1, adapter.calls)
+        assertEquals(ExchangeFailureKind.RATE_LIMITED, repo.currentState(key)?.failure)
+        assertEquals(ExchangeFailureKind.REGION_RESTRICTED, repo.currentState(other)?.failure)
+        advanceTimeBy(60_001)
+        adapter.batchResponse = { requested ->
+            assertEquals(listOf(key), requested.map { it.key })
+            TickerBatch(mapOf(key to price(10.0).copy(tradingPaused = true)), emptyMap())
+        }
+        repo.refreshAfterReconnect(keys, 61_000)
+        assertEquals(2, adapter.calls)
+        assertEquals(ExchangeFailureKind.MARKET_PAUSED, repo.currentState(key)?.failure)
+        repo.refreshAfterReconnect(keys, 120_001)
+        assertEquals(2, adapter.calls)
     }
 
     @Test fun `partial batch retries failed pair without re-fetching successful pair`() = runTest {

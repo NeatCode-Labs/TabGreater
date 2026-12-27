@@ -58,8 +58,15 @@ import kotlinx.coroutines.delay
 /** Every state occupies the same header space; price changes never add a row above the grid. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PriceStatusButton(status: PriceRefreshStatus, onClick: () -> Unit) {
-    val label = stringResource(status.labelRes)
+internal fun PriceStatusButton(
+    status: PriceRefreshStatus,
+    connection: PriceConnection? = null,
+    onClick: () -> Unit,
+) {
+    val label = stringResource(
+        if (status == PriceRefreshStatus.ERROR && connection?.preventsUpdates == true) connection.label
+        else status.labelRes,
+    )
     val actionLabel = stringResource(R.string.price_status_button)
     TooltipBox(
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
@@ -120,8 +127,7 @@ internal fun PriceStatusSheet(
     LaunchedEffect(connection, status, refreshInProgress) {
         when {
             connection == PriceConnection.ONLINE && (!canRetry || refreshInProgress) -> sawDisconnect = false
-            connection == PriceConnection.AIRPLANE || connection == PriceConnection.OFFLINE ||
-                connection == PriceConnection.SIGN_IN || connection == PriceConnection.BLOCKED -> sawDisconnect = true
+            connection?.preventsUpdates == true -> sawDisconnect = true
         }
     }
     val notice = when {

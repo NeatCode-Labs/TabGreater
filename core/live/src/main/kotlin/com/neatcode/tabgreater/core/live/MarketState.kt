@@ -21,6 +21,9 @@ data class MarketState(
     val tradingSchedule: MarketHours = MarketHours.ALWAYS_24_7,
     val requestProblem: PriceRequestProblem? = null,
 ) {
+    /** Uses the same monotonic clock as the network transition, even for an unchanged price. */
+    fun confirmedAfter(elapsedMs: Long): Boolean = confirmedAtElapsedMs != null && confirmedAtElapsedMs > elapsedMs
+
     fun aged(now: Long): MarketState = copy(freshness = when {
         ticker == null -> PriceFreshness.MISSING
         confirmedAtElapsedMs == null -> when {
