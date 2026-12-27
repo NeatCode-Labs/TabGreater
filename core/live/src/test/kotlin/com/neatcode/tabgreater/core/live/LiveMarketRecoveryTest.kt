@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.net.UnknownHostException
+import java.net.SocketTimeoutException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LiveMarketRecoveryTest {
@@ -196,6 +198,37 @@ class LiveMarketRecoveryTest {
         assertEquals(20.0, repo.currentState(key)!!.ticker!!.last, 0.0)
         assertEquals(PriceFreshness.CURRENT, repo.currentState(key)!!.freshness)
         observer.cancelAndJoin()
+    }
+
+    @Test fun `price failure detail survives an unconfirmed tick and clears on a confirmed price`() = runTest {
+        val adapter = Adapter().apply {
+            batchResponse = { TickerBatch(failures = mapOf(key to UnknownHostException())) }
+        }
+        val repo = repo(Dao(), adapter)
+        val observer = backgroundScope.launch { repo.observeTickers(setOf(key)).collect() }
+        runCurrent()
+        assertEquals(PriceRequestProblem.DNS, repo.currentState(key)?.requestProblem)
+        withTimeout(2_000L) { adapter.stream.subscriptionCount.first { it > 0 } }
+        adapter.stream.emit(price(11.0).copy(confirmsPrice = false))
+        runCurrent()
+        assertEquals(PriceRequestProblem.DNS, repo.currentState(key)?.requestProblem)
+        adapter.stream.emit(price(12.0))
+        runCurrent()
+        assertNull(repo.currentState(key)?.failure)
+        assertNull(repo.currentState(key)?.requestProblem)
+        assertEquals(PriceFreshness.CURRENT, repo.currentState(key)?.freshness)
+        observer.cancelAndJoin()
+    }
+
+    @Test fun `a batch exception is diagnosed and a later server reply replaces its detail`() = runTest {
+        val adapter = Adapter().apply { batchResponse = { throw SocketTimeoutException() } }
+        val repo = repo(Dao(), adapter)
+        repo.refreshResult(listOf(key))
+        assertEquals(PriceRequestProblem.TIMEOUT, repo.currentState(key)?.requestProblem)
+        adapter.batchResponse = { TickerBatch(missing = setOf(key)) }
+        repo.refreshResult(listOf(key))
+        assertEquals(ExchangeFailureKind.INVALID_MARKET, repo.currentState(key)?.failure)
+        assertNull(repo.currentState(key)?.requestProblem)
     }
 
     @Test fun `cancelled retry delay is resumed after cooldown`() = runTest {

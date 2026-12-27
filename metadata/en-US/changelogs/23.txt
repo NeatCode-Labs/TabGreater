@@ -1,0 +1,4 @@
+Price status now explains why prices may be out of date.
+• See one connection message for the affected pairs, including airplane mode, no network or a required sign-in.
+• If Wi-Fi works in airplane mode, the warning clears. Tap Retry to refresh prices after reconnecting.
+• Get more specific messages for timeouts, DNS lookups, secure connections and server errors.

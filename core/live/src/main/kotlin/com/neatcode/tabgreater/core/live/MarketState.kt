@@ -19,6 +19,7 @@ data class MarketState(
     /** An observed, empty tile is still waiting for its first in-flight snapshot. */
     val loadingFirstPrice: Boolean = false,
     val tradingSchedule: MarketHours = MarketHours.ALWAYS_24_7,
+    val requestProblem: PriceRequestProblem? = null,
 ) {
     fun aged(now: Long): MarketState = copy(freshness = when {
         ticker == null -> PriceFreshness.MISSING

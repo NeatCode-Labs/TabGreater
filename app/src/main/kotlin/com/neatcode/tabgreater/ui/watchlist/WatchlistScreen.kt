@@ -25,6 +25,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -202,8 +203,12 @@ fun WatchlistScreen(
     }
 
     if (showPriceStatus) {
+        val context = LocalContext.current.applicationContext
+        val connection by remember(context) { context.observePriceConnection() }
+            .collectAsStateWithLifecycle(initialValue = null)
         PriceStatusSheet(
             status = state.priceRefreshStatus,
+            connection = connection,
             issues = state.priceIssues,
             refreshInProgress = state.refreshInProgress,
             onRetry = viewModel::refresh,

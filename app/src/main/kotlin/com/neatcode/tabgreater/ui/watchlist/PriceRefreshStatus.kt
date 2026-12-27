@@ -1,5 +1,6 @@
 package com.neatcode.tabgreater.ui.watchlist
 
+import com.neatcode.tabgreater.core.live.PriceRequestProblem
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 
@@ -18,4 +19,5 @@ data class PriceRefreshIssue(
     val lastPriceReceivedAtEpochMs: Long? = null,
     val failure: ExchangeFailureKind? = null,
     val hasDisplayedPrice: Boolean = false,
+    val requestProblem: PriceRequestProblem? = null,
 )

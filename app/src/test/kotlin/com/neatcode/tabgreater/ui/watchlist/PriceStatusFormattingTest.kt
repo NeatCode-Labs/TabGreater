@@ -5,9 +5,57 @@ import org.junit.Test
 import com.neatcode.tabgreater.R
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 import com.neatcode.tabgreater.core.live.MarketState
+import com.neatcode.tabgreater.core.live.PriceRequestProblem
 import com.neatcode.tabgreater.core.model.MarketKey
 
 class PriceStatusFormattingTest {
+
+    @Test
+    fun `airplane mode only explains the absence of a default network`() {
+        fun state(network: Boolean, airplane: Boolean, validated: Boolean?, signIn: Boolean = false, blocked: Boolean = false) =
+            priceConnection(network, airplane, validated, signIn, blocked)
+
+        assertEquals(PriceConnection.AIRPLANE, state(false, true, null))
+        assertEquals(PriceConnection.OFFLINE, state(false, false, null))
+        for (airplane in listOf(false, true)) {
+            assertEquals(PriceConnection.ONLINE, state(true, airplane, true))
+            assertEquals(null, state(true, airplane, null))
+            assertEquals(PriceConnection.UNVERIFIED, state(true, airplane, false))
+            assertEquals(PriceConnection.SIGN_IN, state(true, airplane, false, signIn = true))
+            assertEquals(PriceConnection.BLOCKED, state(true, airplane, true, blocked = true))
+        }
+    }
+
+    @Test
+    fun `specific network diagnostics and exchange replies replace generic request text`() {
+        val issue = PriceRefreshIssue(
+            MarketKey("binance:BTC/USDT"), PriceIssueKind.ERROR, failure = ExchangeFailureKind.TRANSIENT,
+        )
+        val messages = mapOf(
+            PriceRequestProblem.DNS to R.string.price_status_issue_dns,
+            PriceRequestProblem.TIMEOUT to R.string.price_status_issue_timeout,
+            PriceRequestProblem.CONNECTION to R.string.price_status_issue_connection,
+            PriceRequestProblem.SECURE_CONNECTION to R.string.price_status_issue_secure,
+            PriceRequestProblem.SERVER to R.string.price_status_issue_server,
+        )
+        for ((problem, message) in messages) {
+            assertEquals(message, issue.copy(requestProblem = problem).explanationRes(0))
+        }
+        for (notice in PriceConnection.entries) {
+            assertEquals(null, issue.explanationRes(0, notice))
+            assertEquals(null, issue.copy(kind = PriceIssueKind.OLD).explanationRes(0, notice))
+            assertEquals(null, issue.copy(kind = PriceIssueKind.UNCONFIRMED).explanationRes(0, notice))
+            assertEquals(R.string.price_status_issue_rate_limit,
+                issue.copy(failure = ExchangeFailureKind.RATE_LIMITED).explanationRes(0, notice))
+            assertEquals(R.string.price_status_issue_region,
+                issue.copy(failure = ExchangeFailureKind.REGION_RESTRICTED).explanationRes(0, notice))
+            assertEquals(R.string.price_status_issue_server,
+                issue.copy(requestProblem = PriceRequestProblem.SERVER).explanationRes(0, notice))
+        }
+        val dns = issue.copy(requestProblem = PriceRequestProblem.DNS)
+        assertEquals(null, dns.explanationRes(0, PriceConnection.AIRPLANE))
+        assertEquals(R.string.price_status_issue_dns, dns.explanationRes(0, PriceConnection.UNVERIFIED))
+    }
 
     @Test
     fun `a recent reply carrying an earlier trade is distinct from losing price updates`() {

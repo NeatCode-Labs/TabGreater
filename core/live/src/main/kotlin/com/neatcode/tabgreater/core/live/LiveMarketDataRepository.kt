@@ -218,7 +218,7 @@ class LiveMarketDataRepository(
                     if (exchange == ExchangeId.HYPERLIQUID && key in batch.missing) {
                         accepted.update { states ->
                             states + (key to (states[key] ?: MarketState(tradingSchedule = marketSchedules[key] ?: MarketHours.ALWAYS_24_7))
-                                .copy(failure = null, retryAfterMs = 0))
+                                .copy(failure = null, retryAfterMs = 0, requestProblem = null))
                         }
                     } else {
                         markFailure(key, ExchangeFailureKind.INVALID_MARKET)
@@ -226,7 +226,7 @@ class LiveMarketDataRepository(
                 }
                 for ((key, error) in batch.failures) {
                     if ((versions[key] ?: 0L) == started[key])
-                        markFailure(key, error.exchangeFailureKind(), error.retryDelayMs())
+                        markFailure(key, error.exchangeFailureKind(), error)
                 }
             }
             persist(batch.values.values.toList())
@@ -236,7 +236,7 @@ class LiveMarketDataRepository(
             requested.forEach { rememberRetryDeadline(it, e) }
             writeLock.withLock {
                 requested.filter { (versions[it] ?: 0L) == started[it] }
-                    .forEach { markFailure(it, e.exchangeFailureKind(), e.retryDelayMs()) }
+                    .forEach { markFailure(it, e.exchangeFailureKind(), e) }
             }
             RefreshResult(failures = requested.associateWith { e })
         } finally {
@@ -301,10 +301,15 @@ class LiveMarketDataRepository(
         }
     }
 
-    private fun markFailure(key: MarketKey, failure: ExchangeFailureKind, retry: Long = 0) {
+    private fun markFailure(key: MarketKey, failure: ExchangeFailureKind, error: Throwable? = null) {
         val schedule = marketSchedules[key] ?: MarketHours.ALWAYS_24_7
         accepted.update { values ->
-            values + (key to (values[key] ?: MarketState(tradingSchedule = schedule)).copy(failure = failure, retryAfterMs = retry))
+            val previous = values[key] ?: MarketState(tradingSchedule = schedule)
+            values + (key to previous.copy(
+                failure = failure,
+                retryAfterMs = error?.retryDelayMs() ?: 0L,
+                requestProblem = error?.priceRequestProblem(),
+            ))
         }
     }
 
@@ -342,6 +347,7 @@ class LiveMarketDataRepository(
                     ticker.confirmsPrice || rest -> null
                     else -> previous?.failure
                 },
+                requestProblem = if (ticker.tradingPaused || ticker.confirmsPrice || rest) null else previous?.requestProblem,
                 tradingSchedule = schedule,
             ).aged(elapsed()))
         }

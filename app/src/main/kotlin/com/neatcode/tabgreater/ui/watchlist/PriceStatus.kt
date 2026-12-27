@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.neatcode.tabgreater.R
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 import com.neatcode.tabgreater.core.live.MarketState
+import com.neatcode.tabgreater.core.live.PriceRequestProblem
 import com.neatcode.tabgreater.core.model.TGDimens
 import com.neatcode.tabgreater.ui.components.TGBottomSheet
 import com.neatcode.tabgreater.ui.theme.TG
@@ -109,7 +111,30 @@ internal fun PriceStatusSheet(
     refreshInProgress: Boolean,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
+    connection: PriceConnection? = null,
 ) {
+    // A validated network alone does not mean that prices have recovered. Offer a retry only
+    // when the user saw a disconnection here, until they retry or a fresh price arrives.
+    var sawDisconnect by remember { mutableStateOf(false) }
+    val canRetry = status == PriceRefreshStatus.STALE || status == PriceRefreshStatus.ERROR
+    LaunchedEffect(connection, status, refreshInProgress) {
+        when {
+            connection == PriceConnection.ONLINE && (!canRetry || refreshInProgress) -> sawDisconnect = false
+            connection == PriceConnection.AIRPLANE || connection == PriceConnection.OFFLINE ||
+                connection == PriceConnection.SIGN_IN || connection == PriceConnection.BLOCKED -> sawDisconnect = true
+        }
+    }
+    val notice = when {
+        status == PriceRefreshStatus.EMPTY || status == PriceRefreshStatus.UNAVAILABLE -> null
+        connection == PriceConnection.ONLINE -> connection.takeIf {
+            sawDisconnect && canRetry && !refreshInProgress && issues.all { issue ->
+                issue.failure == null || (issue.failure == ExchangeFailureKind.TRANSIENT &&
+                    issue.requestProblem != PriceRequestProblem.SERVER)
+            }
+        }
+        connection == PriceConnection.UNVERIFIED && status == PriceRefreshStatus.CURRENT -> null
+        else -> connection
+    }
     val hasAges = issues.any { it.lastTradeAtEpochMs != null || it.lastPriceReceivedAtEpochMs != null }
     var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(hasAges) {
@@ -119,6 +144,11 @@ internal fun PriceStatusSheet(
                 nowEpochMs = System.currentTimeMillis()
             }
         }
+    }
+    // Describe a shared failure once. Preserve distinct exchange replies and per-pair timestamps.
+    val explanations = issues.map { it.explanationRes(nowEpochMs, notice) }
+    val shared = explanations.firstOrNull()?.takeIf { first ->
+        explanations.size > 1 && explanations.all { it == first }
     }
     val windowHeight = LocalWindowInfo.current.containerSize.height
     val maxDetailsHeight = with(LocalDensity.current) { windowHeight.toDp() * 0.55f }
@@ -132,11 +162,14 @@ internal fun PriceStatusSheet(
                 .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(stringResource(status.labelRes), style = TGType.sheetItem)
-            status.detailRes?.let { Text(stringResource(it), style = TGType.sheetItemSupport) }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(notice?.label ?: status.labelRes), style = TGType.sheetItem)
+                (notice?.advice ?: status.detailRes)?.let { Text(stringResource(it), style = TGType.sheetItemSupport) }
+                shared?.let { Text(stringResource(it), style = TGType.sheetItemSupport) }
+            }
             if (issues.isNotEmpty()) {
                 Text(stringResource(R.string.price_status_affected), style = TGType.sheetItem)
-                issues.forEach { issue ->
+                issues.forEachIndexed { index, issue ->
                     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                         Text(
                             stringResource(
@@ -146,7 +179,7 @@ internal fun PriceStatusSheet(
                             ),
                             style = TGType.sheetItem,
                         )
-                        issue.explanationRes(nowEpochMs)?.let {
+                        explanations[index]?.takeUnless { it == shared }?.let {
                             Text(stringResource(it), style = TGType.sheetItemSupport)
                         }
                         if (issue.lastTradeAtEpochMs != null && issue.lastTradePrice != null) {
@@ -174,8 +207,14 @@ internal fun PriceStatusSheet(
             horizontalArrangement = Arrangement.End,
         ) {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
-            if (status == PriceRefreshStatus.STALE || status == PriceRefreshStatus.ERROR) {
-                TextButton(onClick = onRetry, enabled = !refreshInProgress) {
+            if (canRetry) {
+                TextButton(
+                    onClick = {
+                        if (connection == PriceConnection.ONLINE) sawDisconnect = false
+                        onRetry()
+                    },
+                    enabled = !refreshInProgress,
+                ) {
                     Text(stringResource(R.string.price_status_retry))
                 }
             }
@@ -205,7 +244,10 @@ private val PriceRefreshStatus.labelRes: Int
     }
 
 @StringRes
-internal fun PriceRefreshIssue.explanationRes(nowEpochMs: Long): Int? = when (kind) {
+internal fun PriceRefreshIssue.explanationRes(
+    nowEpochMs: Long,
+    notice: PriceConnection? = null,
+): Int? = when (kind) {
     PriceIssueKind.ERROR -> when (failure) {
         ExchangeFailureKind.RATE_LIMITED -> R.string.price_status_issue_rate_limit
         ExchangeFailureKind.FORBIDDEN -> R.string.price_status_issue_forbidden
@@ -214,13 +256,28 @@ internal fun PriceRefreshIssue.explanationRes(nowEpochMs: Long): Int? = when (ki
         ExchangeFailureKind.MARKET_PAUSED -> R.string.price_status_issue_paused
         ExchangeFailureKind.INVALID_RESPONSE -> R.string.price_status_issue_response
         ExchangeFailureKind.DEFERRED -> R.string.price_status_issue_deferred
-        ExchangeFailureKind.TRANSIENT, null -> R.string.price_status_issue_error
+        ExchangeFailureKind.TRANSIENT, null -> when {
+            requestProblem == PriceRequestProblem.SERVER -> R.string.price_status_issue_server
+            notice != null && notice != PriceConnection.UNVERIFIED -> null
+            requestProblem == PriceRequestProblem.DNS -> R.string.price_status_issue_dns
+            requestProblem == PriceRequestProblem.CONNECTION -> R.string.price_status_issue_connection
+            requestProblem == PriceRequestProblem.TIMEOUT -> R.string.price_status_issue_timeout
+            requestProblem == PriceRequestProblem.SECURE_CONNECTION -> R.string.price_status_issue_secure
+            notice != null -> null
+            else -> R.string.price_status_issue_error
+        }
     }
-    PriceIssueKind.UNCONFIRMED -> if (hasDisplayedPrice) R.string.price_status_issue_cached
-        else R.string.price_status_issue_missing
-    PriceIssueKind.OLD -> if (lastTradeAtEpochMs != null && lastTradePrice != null &&
-        lastPriceReceivedAtEpochMs != null && nowEpochMs - lastPriceReceivedAtEpochMs in 0 until MarketState.STALE_AFTER_MS
-    ) null else R.string.price_status_issue_old
+    PriceIssueKind.UNCONFIRMED -> when {
+        notice != null -> null
+        hasDisplayedPrice -> R.string.price_status_issue_cached
+        else -> R.string.price_status_issue_missing
+    }
+    PriceIssueKind.OLD -> when {
+        notice != null -> null
+        lastTradeAtEpochMs != null && lastTradePrice != null && lastPriceReceivedAtEpochMs != null &&
+            nowEpochMs - lastPriceReceivedAtEpochMs in 0 until MarketState.STALE_AFTER_MS -> null
+        else -> R.string.price_status_issue_old
+    }
 }
 
 private val PriceRefreshStatus.detailRes: Int?

@@ -7,6 +7,7 @@ import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 import com.neatcode.tabgreater.core.live.MarketDataRepository
 import com.neatcode.tabgreater.core.live.MarketState
 import com.neatcode.tabgreater.core.live.PriceFreshness
+import com.neatcode.tabgreater.core.live.PriceRequestProblem
 import com.neatcode.tabgreater.core.live.RefreshResult
 import com.neatcode.tabgreater.core.model.ExchangeId
 import com.neatcode.tabgreater.core.model.InstrumentKind
@@ -40,6 +41,8 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import java.net.UnknownHostException
+import java.net.SocketTimeoutException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -395,6 +398,34 @@ class WatchlistPriceStatusTest {
 
         assertFalse(vm.uiState.value.refreshInProgress)
         assertEquals(listOf(eth), vm.uiState.value.tiles.map { it.key })
+    }
+
+    @Test
+    fun `manual retry and live request diagnostics follow their own price confirmation`() = runTest(dispatcher) {
+        val id = watchlists.ensureDefault()
+        watchlists.addItems(id, listOf(btc))
+        val current = marketState(btc, 100.0, PriceFreshness.CURRENT)
+        live.states.value = mapOf(btc to current)
+        val vm = viewModel()
+        collectState(vm)
+        vm.onForeground()
+        runCurrent()
+        live.refreshResultHandler = { RefreshResult(failures = mapOf(btc to UnknownHostException())) }
+        vm.refresh()
+        runCurrent()
+        assertEquals(PriceRequestProblem.DNS, vm.uiState.value.priceIssues.single().requestProblem)
+        live.refreshResultHandler = { throw SocketTimeoutException() }
+        vm.refresh()
+        runCurrent()
+        assertEquals(PriceRequestProblem.TIMEOUT, vm.uiState.value.priceIssues.single().requestProblem)
+        live.states.value = mapOf(btc to current.copy(
+            failure = ExchangeFailureKind.TRANSIENT, requestProblem = PriceRequestProblem.SERVER,
+        ))
+        runCurrent()
+        assertEquals(PriceRequestProblem.SERVER, vm.uiState.value.priceIssues.single().requestProblem)
+        live.states.value = mapOf(btc to current.copy(confirmedAtElapsedMs = 1))
+        runCurrent()
+        assertTrue(vm.uiState.value.priceIssues.isEmpty())
     }
 
     @Test

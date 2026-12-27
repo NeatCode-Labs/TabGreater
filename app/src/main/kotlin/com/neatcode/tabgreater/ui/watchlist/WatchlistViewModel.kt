@@ -13,6 +13,8 @@ import com.neatcode.tabgreater.core.data.settings.AppSettings
 import com.neatcode.tabgreater.core.data.settings.WatchlistRefreshRates
 import com.neatcode.tabgreater.core.live.MarketState
 import com.neatcode.tabgreater.core.live.PriceFreshness
+import com.neatcode.tabgreater.core.live.PriceRequestProblem
+import com.neatcode.tabgreater.core.live.priceRequestProblem
 import com.neatcode.tabgreater.core.data.repo.HistoryState
 import kotlinx.coroutines.Job
 import com.neatcode.tabgreater.core.live.LiveStatus
@@ -637,15 +639,14 @@ class WatchlistViewModel(
                 keys.map { it.exchange }.distinct().forEach { com.neatcode.tabgreater.core.exchange.ExchangeRequests.retry(it) }
                 val result = marketDataRepository.refreshResult(keys)
                 if (requestId == refreshRequestGeneration) {
-                    recordRefreshFailures(result.missing.associateWith { null } +
-                        result.failures.mapValues { (_, failure) -> failure.exchangeFailureKind() })
+                    recordRefreshFailures(result.missing.associateWith { null } + result.failures)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (requestId == refreshRequestGeneration) {
                     Log.w(TAG, "price refresh failed", e)
-                    recordRefreshFailures(keys.associateWith { e.exchangeFailureKind() })
+                    recordRefreshFailures(keys.associateWith { e })
                 }
             } finally {
                 if (requestId == refreshRequestGeneration) {
@@ -664,14 +665,15 @@ class WatchlistViewModel(
         }
     }
 
-    private fun recordRefreshFailures(failures: Map<MarketKey, ExchangeFailureKind?>) {
+    private fun recordRefreshFailures(failures: Map<MarketKey, Throwable?>) {
         val confirmations = failures.mapValues { (key, failure) ->
             val state = marketDataRepository.currentState(key) ?: lastObservedPrices[key]
             FailedRefreshMarker(
                 confirmedAtElapsedMs = state?.confirmedAtElapsedMs,
                 tradeTimestamp = state?.ticker?.timestamp,
                 tradePrice = state?.ticker?.last,
-                failure = failure,
+                failure = failure?.exchangeFailureKind(),
+                requestProblem = failure?.priceRequestProblem(),
             )
         }
         refreshUi.update { it.copy(failedAtConfirmation = it.failedAtConfirmation + confirmations) }
@@ -981,6 +983,7 @@ private data class FailedRefreshMarker(
     val tradeTimestamp: Long?,
     val tradePrice: Double?,
     val failure: ExchangeFailureKind?,
+    val requestProblem: PriceRequestProblem?,
 )
 
 private fun periodicMarketCatalogRefreshSignals(): Flow<Unit> = flow {
@@ -1019,11 +1022,11 @@ private fun priceIssues(inputs: TileInputs, refresh: RefreshUi, now: Long): List
         val state = inputs.tickers[key]
         if (state?.freshness == PriceFreshness.MARKET_CLOSED) return@mapNotNull null
         if (state?.failure == ExchangeFailureKind.MARKET_PAUSED || state?.ticker?.tradingPaused == true) return@mapNotNull null
-        val marker = refresh.failedAtConfirmation[key]
-        val failedRetry = marker != null &&
-            (state == null || !hasConfirmationAfterFailure(key, state, marker))
+        val marker = refresh.failedAtConfirmation[key]?.takeUnless {
+            state != null && hasConfirmationAfterFailure(key, state, it)
+        }
         val kind = when {
-            state?.failure != null || failedRetry -> PriceIssueKind.ERROR
+            state?.failure != null || marker != null -> PriceIssueKind.ERROR
             state?.freshness == PriceFreshness.OLD -> PriceIssueKind.OLD
             state?.freshness != PriceFreshness.CURRENT -> PriceIssueKind.UNCONFIRMED
             else -> return@mapNotNull null
@@ -1041,7 +1044,8 @@ private fun priceIssues(inputs: TileInputs, refresh: RefreshUi, now: Long): List
                 "$price $unit"
             },
             lastPriceReceivedAtEpochMs = state?.confirmedAtEpochMs?.takeIf { it > 0 },
-            failure = state?.failure ?: marker?.takeIf { failedRetry }?.failure,
+            failure = state?.failure ?: marker?.failure,
+            requestProblem = if (state?.failure != null) state.requestProblem else marker?.requestProblem,
             hasDisplayedPrice = state?.ticker != null || inputs.sparks[key]?.lastClose != null,
         )
     }

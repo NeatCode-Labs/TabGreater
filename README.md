@@ -51,8 +51,10 @@ no backend, account, ads or tracking.
   USDⓈ-M perpetuals), Gate.io (spot and USDT futures) and Hyperliquid (spot,
   perpetuals, outcomes and HIP-3 TradFi). Saved candle history displays while
   new data loads. After an import, empty tiles show **Loading** while the first
-  price request runs. Tap the header icon for status details or **Retry** stale
-  prices. Outside regular market hours, TradFi tiles show a neutral **Closed**
+  price request runs. Tap the header icon for **Price status**. It shows a shared
+  connection problem once and keeps individual exchange errors with the affected
+  pairs. If you have no network in airplane mode, connect to Wi-Fi or turn off
+  airplane mode, then tap **Retry**. Outside regular market hours, TradFi tiles show a neutral **Closed**
   status instead of false staleness warnings.
 - **Exchange charts** — candles / hollow / OHLC / area, timeframes 1 m … 1 M,
   eleven indicators (MA, EMA, BOLL, SAR, VOL, MACD, RSI, KDJ, CCI, DMI, OBV),
