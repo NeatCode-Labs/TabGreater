@@ -1,7 +1,7 @@
 package com.neatcode.tabgreater.ui.watchlist
 
+import com.neatcode.tabgreater.core.data.repo.SavedPair
 import com.neatcode.tabgreater.core.model.SortMode
-import com.neatcode.tabgreater.core.model.WatchlistItem
 
 /**
  * Pure ordering rules of the tile grid: the comparators behind the sort chip and the two list
@@ -11,7 +11,7 @@ import com.neatcode.tabgreater.core.model.WatchlistItem
 
 /** A tile plus the raw numbers the price/change comparators need. */
 internal class TileRow(
-    val item: WatchlistItem,
+    val item: SavedPair,
     val price: Double?,
     val changePct: Double?,
     val tile: TileUiState,
@@ -22,15 +22,17 @@ internal fun comparator(sort: SortMode): Comparator<TileRow> = when (sort) {
     SortMode.CUSTOM -> compareBy<TileRow>({ it.item.position }, { it.item.id })
 
     SortMode.EXCHANGE_PAIR -> compareBy<TileRow>(
-        { it.item.key.exchange.displayName },
-        { it.item.key.base },
-        { it.item.key.quote },
+        { it.item.key == null },
+        { it.item.key?.exchange?.displayName },
+        { it.item.key?.base },
+        { it.item.key?.quote },
     )
 
     SortMode.PAIR_EXCHANGE -> compareBy<TileRow>(
-        { it.item.key.base },
-        { it.item.key.quote },
-        { it.item.key.exchange.displayName },
+        { it.item.key == null },
+        { it.item.key?.base },
+        { it.item.key?.quote },
+        { it.item.key?.exchange?.displayName },
     )
 
     SortMode.PRICE -> compareByDescending<TileRow> { it.price ?: Double.NEGATIVE_INFINITY }
@@ -53,10 +55,10 @@ internal fun <T> moveItem(items: List<T>, from: Int, to: Int): List<T> {
 
 /**
  * Re-sorts [items] into the sequence given by [order] (item ids) and renumbers
- * [WatchlistItem.position] accordingly, so the Custom comparator reproduces exactly that order.
+ * [SavedPair.position] accordingly, so the Custom comparator reproduces exactly that order.
  * Items missing from [order] keep their relative order and follow the listed ones.
  */
-internal fun orderItems(items: List<WatchlistItem>, order: List<Long>): List<WatchlistItem> {
+internal fun orderItems(items: List<SavedPair>, order: List<Long>): List<SavedPair> {
     val rank = order.withIndex().associate { (index, id) -> id to index }
     return items
         .sortedWith(compareBy({ rank[it.id] ?: Int.MAX_VALUE }, { it.position }, { it.id }))

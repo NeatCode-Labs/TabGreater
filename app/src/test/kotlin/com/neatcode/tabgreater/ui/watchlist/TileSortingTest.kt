@@ -1,11 +1,11 @@
 package com.neatcode.tabgreater.ui.watchlist
 
+import com.neatcode.tabgreater.core.data.repo.SavedPair
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.SortMode
-import com.neatcode.tabgreater.core.model.WatchlistItem
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import java.util.Locale
 
 /** The five sort modes behind the third chip, including how they treat ties and missing data. */
 class TileSortingTest {
@@ -81,7 +81,7 @@ class TileSortingTest {
     ): TileRow {
         val marketKey = MarketKey(key)
         return TileRow(
-            item = WatchlistItem(id = id, watchlistId = 1, key = marketKey, position = position),
+            item = SavedPair(id = id, key = marketKey, position = position),
             price = price,
             changePct = changePct,
             tile = TileUiState(

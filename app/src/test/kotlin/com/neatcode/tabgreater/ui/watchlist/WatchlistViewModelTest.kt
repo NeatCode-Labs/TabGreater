@@ -1,6 +1,9 @@
 package com.neatcode.tabgreater.ui.watchlist
 
 import com.neatcode.tabgreater.core.data.repo.HistoryState
+import com.neatcode.tabgreater.core.data.repo.MarketRepository
+import com.neatcode.tabgreater.core.data.repo.SavedPair
+import com.neatcode.tabgreater.core.data.repo.WatchlistRepository
 import com.neatcode.tabgreater.core.data.repo.Sparkline
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
 import com.neatcode.tabgreater.core.model.MarketHours
@@ -18,11 +21,14 @@ import com.neatcode.tabgreater.ui.testing.FakeMarketDataRepository
 import com.neatcode.tabgreater.ui.testing.FakeMarketRepository
 import com.neatcode.tabgreater.ui.testing.FakeSparklineRepository
 import com.neatcode.tabgreater.ui.testing.FakeWatchlistRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -65,6 +71,76 @@ class WatchlistViewModelTest {
 
     @After
     fun tearDown() = Dispatchers.resetMain()
+
+    @Test
+    fun `three saved pairs render before catalogue lookup finishes and survive an offline failure`() = runTest(dispatcher) {
+        val id = watchlists.ensureDefault()
+        val keys = listOf(btc, eth, MarketKey("binance:SOL/USDT"))
+        watchlists.addItems(id, keys)
+        val waiting = CompletableDeferred<Unit>()
+        val offline = object : MarketRepository by markets {
+            override suspend fun getMarkets(keys: Collection<MarketKey>): Map<MarketKey, Market> {
+                waiting.await()
+                throw java.io.IOException("offline")
+            }
+        }
+        val vm = viewModel(marketRepository = offline)
+        collectState(vm)
+        vm.onForeground()
+        runCurrent()
+
+        fun assertSaved() {
+            val state = vm.uiState.value
+            assertEquals(3, state.itemCounts[id])
+            assertEquals(keys.map { it.pair }, state.tiles.map { it.pair })
+            assertTrue(state.tiles.all { it.priceText == null && !it.statusLabel.isNullOrBlank() })
+        }
+        assertSaved()
+        waiting.complete(Unit)
+        advanceUntilIdle()
+        assertSaved()
+        assertEquals(keys, vm.previewPageState(id).filterNotNull().first().tiles.map { it.key })
+    }
+
+    @Test
+    fun `unavailable entries stay selectable and never become chart or price requests`() = runTest(dispatcher) {
+        val id = watchlists.ensureDefault()
+        watchlists.addItems(id, listOf(btc, eth, sol))
+        val rows = MutableStateFlow(watchlists.items(id).map {
+            SavedPair(it.id, null, it.position, 42L, it.key.pair)
+        })
+        val saved = object : WatchlistRepository by watchlists {
+            override fun observeSavedPairs(watchlistId: Long) = rows
+        }
+        val vm = viewModel(repository = saved)
+        collectState(vm)
+        advanceUntilIdle()
+        val state = vm.uiState.value
+        assertTrue(state.tilesReady)
+        assertEquals(PriceRefreshStatus.UNAVAILABLE, state.priceRefreshStatus)
+        assertEquals(3, state.tiles.size)
+        assertEquals(state.itemCounts[id], state.tiles.size)
+        assertEquals(rows.value.map { it.id }, state.tiles.map { it.itemId })
+        assertTrue(state.tiles.all { it.key == null && it.accent == 42L && it.exchangeLabel == "Unavailable" })
+        assertEquals(state.tiles, vm.previewPageState(id).filterNotNull().first().tiles)
+        state.tiles[1].onTap(false, vm::toggleSelection) { error("Unavailable chart") }
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals(setOf(state.tiles[1].itemId), vm.uiState.value.selectedIds)
+        assertTrue(live.observedKeySets.isEmpty())
+        assertTrue(live.refreshed.isEmpty())
+        assertTrue(sparklines.starts.isEmpty())
+
+        rows.value = rows.value.mapIndexed { i, row -> if (i == 0) row.copy(key = btc) else row }
+        advanceUntilIdle()
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf(btc), live.refreshed)
+        assertEquals(listOf(setOf(btc)), live.observedKeySets)
+        assertEquals(listOf(btc), sparklines.starts.map { it.first })
+        assertEquals(listOf(btc, null, null), vm.uiState.value.tiles.map { it.key })
+        assertEquals(listOf(btc), vm.uiState.value.priceIssues.map { it.key })
+    }
 
     @Test
     fun `adding a ticker subscribes only the new sparkline`() = runTest(dispatcher) {
@@ -836,9 +912,11 @@ class WatchlistViewModelTest {
         nowEpochMs: () -> Long = System::currentTimeMillis,
         outcomeRolloverRetryMs: Long = 300_000L,
         sparklineRepository: SparklineRepository = sparklines,
+        repository: WatchlistRepository = watchlists,
+        marketRepository: MarketRepository = markets,
     ) = WatchlistViewModel(
-        watchlistRepository = watchlists,
-        marketRepository = markets,
+        watchlistRepository = repository,
+        marketRepository = marketRepository,
         sparklineRepository = sparklineRepository,
         marketDataRepository = live,
         settingsStore = settings,

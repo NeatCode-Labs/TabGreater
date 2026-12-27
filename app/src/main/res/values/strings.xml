@@ -6,6 +6,7 @@
     <string name="fab_add_ticker">Add pair</string>
 
     <!-- Watchlists -->
+    <string name="watchlist_loading">Loading watchlist…</string>
     <string name="watchlist_empty">No pairs yet</string>
 
     <!-- Ticker search -->
@@ -261,6 +262,8 @@
     <!-- Watchlist price status: a stable header action, with details on demand. -->
     <string name="price_status_title">Price status</string>
     <string name="price_status_button">Show price status</string>
+    <string name="price_status_unavailable">Saved pairs unavailable</string>
+    <string name="price_status_unavailable_detail">These entries no longer identify supported markets. Tap an unavailable tile to select it for removal.</string>
     <string name="price_status_empty">No prices to check</string>
     <string name="price_status_current">Prices confirmed</string>
     <string name="price_status_refreshing">Refreshing prices…</string>

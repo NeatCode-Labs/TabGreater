@@ -27,7 +27,8 @@ import com.neatcode.tabgreater.core.model.Watchlist
 @Immutable
 data class TileUiState(
     val itemId: Long,
-    val key: MarketKey,
+    /** Null for a saved row whose market key is no longer supported. */
+    val key: MarketKey?,
     val exchangeLabel: String,
     val pair: String,
     val marketContext: String? = null,

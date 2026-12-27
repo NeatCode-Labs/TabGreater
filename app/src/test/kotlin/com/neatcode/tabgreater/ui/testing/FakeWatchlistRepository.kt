@@ -1,5 +1,6 @@
 package com.neatcode.tabgreater.ui.testing
 
+import com.neatcode.tabgreater.core.data.repo.SavedPair
 import com.neatcode.tabgreater.core.data.repo.WatchlistRepository
 import com.neatcode.tabgreater.core.model.ImportMode
 import com.neatcode.tabgreater.core.model.ImportResult
@@ -59,6 +60,9 @@ class FakeWatchlistRepository : WatchlistRepository {
     override fun observeWatchlists(): Flow<List<Watchlist>> = lists.map { it.sortedBy { w -> w.position } }
 
     override fun observeWatchlist(id: Long): Flow<Watchlist?> = lists.map { all -> all.firstOrNull { it.id == id } }
+
+    override fun observeSavedPairs(watchlistId: Long): Flow<List<SavedPair>> =
+        observeItems(watchlistId).map { items -> items.map { SavedPair(it.id, it.key, it.position, it.accentColor) } }
 
     override fun observeItems(watchlistId: Long): Flow<List<WatchlistItem>> =
         items.map { all -> all.filter { it.watchlistId == watchlistId }.sortedBy { it.position } }

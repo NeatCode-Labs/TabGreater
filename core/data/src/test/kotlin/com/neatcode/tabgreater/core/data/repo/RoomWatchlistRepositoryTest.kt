@@ -607,13 +607,38 @@ class RoomWatchlistRepositoryTest {
      * `CacheMaintenance` prune their candles and snapshots (they are no longer in the key set).
      */
     @Test
-    fun `items of an unsupported exchange are skipped instead of crashing`() = runTest {
+    fun `the grid keeps every counted row even when no key can be resolved`() = runTest {
+        val id = repository.ensureDefault()
+        val keys = listOf("legacy:BTC/USDT", "unreadable", "legacy:SOL/USDT")
+        val ids = keys.mapIndexed { index, key ->
+            daos.items.insert(WatchlistItemEntity(watchlistId = id, marketKey = key, position = index, accentColor = 3L))
+        }
+
+        val rows = repository.observeSavedPairs(id).first()
+        assertEquals(3, rows.size)
+        assertEquals(repository.observeItemCounts().first()[id], rows.size)
+        assertEquals(ids, rows.map { it.id })
+        assertEquals(listOf(0, 1, 2), rows.map { it.position })
+        assertTrue(rows.all { it.key == null && it.accentColor == 3L })
+        assertEquals(listOf("BTC/USDT", null, "SOL/USDT"), rows.map { it.unavailablePair })
+        assertTrue(repository.observeAllKeys().first().isEmpty())
+
+        repository.removeItems(listOf(ids[1]))
+        assertEquals(listOf(ids[0], ids[2]), repository.observeSavedPairs(id).first().map { it.id })
+        assertEquals(2, repository.observeItemCounts().first()[id])
+    }
+
+    @Test
+    fun `market consumers skip unsupported rows but the grid keeps them`() = runTest {
         val id = repository.ensureDefault()
         repository.addItems(id, listOf(key("binance:BTC/EUR")))
         daos.items.insert(WatchlistItemEntity(watchlistId = id, marketKey = "coinbase:BTC/USD", position = 1))
 
         assertEquals(listOf("binance:BTC/EUR"), repository.observeItems(id).first().map { it.key.value })
         assertEquals(setOf(key("binance:BTC/EUR")), repository.observeAllKeys().first())
+        val rows = repository.observeSavedPairs(id).first()
+        assertEquals(listOf(key("binance:BTC/EUR"), null), rows.map { it.key })
+        assertEquals(repository.observeItemCounts().first()[id], rows.size)
     }
 
     @Test

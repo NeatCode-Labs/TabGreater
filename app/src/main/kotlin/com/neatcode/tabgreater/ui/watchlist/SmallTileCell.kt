@@ -27,7 +27,7 @@ import com.neatcode.tabgreater.ui.theme.TGType
  */
 @Immutable
 internal data class SmallTileHeightKey(
-    val exchange: ExchangeId,
+    val exchange: ExchangeId?,
     val exchangeLabel: String,
     val statusLabel: String?,
     val pair: String,
@@ -39,7 +39,7 @@ internal data class SmallTileHeightKey(
 )
 
 internal fun TileUiState.toSmallHeightKey(): SmallTileHeightKey = SmallTileHeightKey(
-    exchange = key.exchange,
+    exchange = key?.exchange,
     exchangeLabel = exchangeLabel,
     statusLabel = statusLabel,
     pair = pair,
@@ -77,11 +77,8 @@ internal fun SmallTileCell(
         itemId = tile.itemId,
         enabled = reorderEnabled,
         onClick = {
-            when {
-                // The release that ends a long press is not a tap.
-                reorder.consumeLongPress() -> Unit
-                isSelecting -> onToggleSelection(tile.itemId)
-                else -> onOpenChart(tile.key)
+            if (!reorder.consumeLongPress()) {
+                tile.onTap(isSelecting, onToggleSelection, onOpenChart)
             }
         },
     )
@@ -153,7 +150,7 @@ private fun SmallTileHeightProbe(key: SmallTileHeightKey, shrinkZeros: Boolean) 
     val probeTile = remember(key) {
         TileUiState(
             itemId = 0L,
-            key = MarketKey.of(key.exchange, "P", "Q"),
+            key = key.exchange?.let { MarketKey.of(it, "P", "Q") },
             exchangeLabel = key.exchangeLabel,
             pair = key.pair,
             marketContext = key.marketContext,

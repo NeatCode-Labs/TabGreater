@@ -156,7 +156,7 @@ fun WatchlistScreen(
         ) {
             if (state.watchlists.isEmpty()) {
                 Text(
-                    text = stringResource(R.string.watchlist_empty),
+                    text = stringResource(R.string.watchlist_loading),
                     style = TGType.chip,
                     modifier = Modifier.align(Alignment.Center),
                 )

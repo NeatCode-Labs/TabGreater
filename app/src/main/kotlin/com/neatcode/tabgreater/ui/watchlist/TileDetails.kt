@@ -178,8 +178,12 @@ private fun TileExchange(tile: TileUiState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(GLYPH_GAP_DP.dp),
         ) {
-            Text(tile.exchangeLabel, style = TGType.exchange)
-            ExchangeGlyph(tile.key.exchange, size = GLYPH_DP.dp)
+            Text(
+                tile.exchangeLabel,
+                style = TGType.exchange,
+                color = if (tile.key == null) TG.Warning else Color.Unspecified,
+            )
+            tile.key?.let { ExchangeGlyph(it.exchange, size = GLYPH_DP.dp) }
         }
         tile.statusLabel?.let { Text(it, style = TGType.exchange) }
     }

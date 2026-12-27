@@ -1,7 +1,7 @@
 package com.neatcode.tabgreater.ui.watchlist
 
+import com.neatcode.tabgreater.core.data.repo.SavedPair
 import com.neatcode.tabgreater.core.model.MarketKey
-import com.neatcode.tabgreater.core.model.WatchlistItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
@@ -55,9 +55,8 @@ class ReorderMathTest {
         assertEquals(listOf(0, 1, 2), ordered.map { it.position })
     }
 
-    private fun item(id: Long, position: Int) = WatchlistItem(
+    private fun item(id: Long, position: Int) = SavedPair(
         id = id,
-        watchlistId = 1,
         key = MarketKey("binance:BTC/USDT"),
         position = position,
     )

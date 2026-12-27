@@ -44,7 +44,9 @@ no backend, account, ads or tracking.
   Choose from four tile sizes: two per row (Small, Compact) or full width
   (Medium, Large). Sparkline period 1 h / 24 h / 7 d / 30 d, five sort orders
   (Custom, Exchange + Pair, Pair + Exchange, Price, Change); drag to reorder,
-  long-press for colour stripes, move and delete; JSON export and import.
+  long-press for colour stripes, move and delete. Export and import lists as JSON.
+  Saved pairs stay visible offline. If the app can no longer identify a saved
+  market, tap its **Unavailable** tile to select it for removal.
 - **Live prices** — WebSocket streams while the app is open on Binance (spot and
   USDⓈ-M perpetuals), Gate.io (spot and USDT futures) and Hyperliquid (spot,
   perpetuals, outcomes and HIP-3 TradFi). Saved candle history displays while

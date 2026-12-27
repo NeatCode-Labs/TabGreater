@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Offset
+import com.neatcode.tabgreater.core.data.repo.SavedPair
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.model.TGDimens
 import com.neatcode.tabgreater.ui.theme.TabGreaterTheme
@@ -39,6 +41,36 @@ import org.junit.Test
 
 class SmallTileRowLayoutTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun unavailableTilesKeepTheirPlacesAndSelectInsteadOfOpeningAChart() {
+        val missing = unavailableRow(SavedPair(10, null, 0, unavailablePair = "BTC/USDT")).tile
+        val unreadable = unavailableRow(SavedPair(12, null, 2)).tile
+        val selected = mutableListOf<Long>()
+        val charts = mutableListOf<MarketKey>()
+        compose.setContent {
+            TabGreaterTheme {
+                SmallTileGrid(
+                    tiles = listOf(missing, previewTile(), unreadable),
+                    selectedIds = emptySet(),
+                    isSelecting = false,
+                    onMove = { _, _ -> },
+                    onDragEnd = {},
+                    onLongPress = {},
+                    onOpenChart = { charts += it },
+                    onToggleSelection = { selected += it },
+                )
+            }
+        }
+
+        compose.onAllNodesWithText("Unavailable").assertCountEquals(2)
+        compose.onNodeWithText("BTC/USDT").performTouchInput { click() }
+        compose.onNodeWithText("Saved pair").performTouchInput { click() }
+        compose.onNodeWithText("ETH/USDT").performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(listOf(10L, 12L), selected)
+            assertEquals(listOf(MarketKey("binance:ETH/USDT")), charts)
+        }
+    }
 
     @Test fun pairedSmallCardsStayAlignedAtLargeFontScalesAndOddTailKeepsItsColumn() {
         val short = previewTile().copy(itemId = 11)
@@ -365,10 +397,8 @@ class SmallTileRowLayoutTest {
                                 itemId = tile.itemId,
                                 enabled = !isSelecting,
                                 onClick = {
-                                    when {
-                                        reorder.consumeLongPress() -> Unit
-                                        isSelecting -> onToggleSelection(tile.itemId)
-                                        else -> onOpenChart(tile.key)
+                                    if (!reorder.consumeLongPress()) {
+                                        tile.onTap(isSelecting, onToggleSelection, onOpenChart)
                                     }
                                 },
                             ),

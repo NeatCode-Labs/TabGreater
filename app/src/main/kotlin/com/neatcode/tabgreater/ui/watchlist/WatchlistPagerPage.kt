@@ -45,8 +45,9 @@ internal fun WatchlistPagerPage(
     val previewFlow = remember(viewModel, watchlist.id) { viewModel.previewPageState(watchlist.id) }
     val preview by previewFlow.collectAsStateWithLifecycle(initialValue = null)
     val isSelectedPage = watchlist.id == screenState.selectedId
-    val activeDataReady = isSelectedPage &&
-        screenState.tilesWatchlistId == watchlist.id && screenState.tilesReady
+    // Prefer a warm preview while prices load, but never let it hide saved rows.
+    val activeDataReady = isSelectedPage && screenState.tilesWatchlistId == watchlist.id &&
+        (screenState.tilesReady || preview?.tiles?.size != screenState.tiles.size)
     val page = if (activeDataReady) {
         WatchlistPageUiState(
             watchlistId = watchlist.id,
@@ -75,9 +76,11 @@ internal fun WatchlistPagerPage(
 
     Box(Modifier.fillMaxSize()) {
         when {
-            page == null -> Unit
-            page.tiles.isEmpty() -> Text(
-                text = stringResource(R.string.watchlist_empty),
+            page == null || page.tiles.isEmpty() -> Text(
+                text = stringResource(
+                    if (page == null || (screenState.itemCounts[watchlist.id] ?: 0) > 0) R.string.watchlist_loading
+                    else R.string.watchlist_empty,
+                ),
                 style = TGType.chip,
                 modifier = Modifier.align(Alignment.Center),
             )
@@ -173,10 +176,8 @@ private fun WatchlistTileGrid(
                             itemId = tile.itemId,
                             enabled = canReorder,
                             onClick = {
-                                when {
-                                    reorder.consumeLongPress() -> Unit
-                                    selecting -> viewModel.toggleSelection(tile.itemId)
-                                    else -> onOpenChart(tile.key)
+                                if (!reorder.consumeLongPress()) {
+                                    tile.onTap(selecting, viewModel::toggleSelection, onOpenChart)
                                 }
                             },
                         ),
@@ -187,6 +188,15 @@ private fun WatchlistTileGrid(
             }
         }
     }
+}
+
+/** A saved entry without a valid chart can still be selected, moved or removed. */
+internal fun TileUiState.onTap(
+    selecting: Boolean,
+    onToggleSelection: (Long) -> Unit,
+    onOpenChart: (MarketKey) -> Unit,
+) {
+    if (selecting || key == null) onToggleSelection(itemId) else onOpenChart(key)
 }
 
 private val DefaultTilePlacementSpec = spring(

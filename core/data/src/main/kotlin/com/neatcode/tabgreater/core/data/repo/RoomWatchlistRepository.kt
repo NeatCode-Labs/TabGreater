@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
+private val UNAVAILABLE_PAIR = Regex("[A-Z0-9._-]{1,32}/[A-Z0-9._-]{1,16}")
+
 /**
  * Room-backed [WatchlistRepository].
  *
@@ -42,6 +44,18 @@ class RoomWatchlistRepository(
         watchlistDao.observeAll()
             .map { rows -> rows.firstOrNull { it.id == id }?.toModel() }
             .distinctUntilChanged()
+
+    override fun observeSavedPairs(watchlistId: Long): Flow<List<SavedPair>> =
+        itemDao.observeByWatchlist(watchlistId).map { rows ->
+            rows.map { row ->
+                val key = MarketKey.parseOrNull(row.marketKey)
+                // Never send an unknown market to an adapter or display arbitrary corrupt text.
+                val pair = if (key == null) row.marketKey.substringAfter(':').takeIf {
+                    it.matches(UNAVAILABLE_PAIR)
+                } else null
+                SavedPair(row.id, key, row.position, row.accentColor, pair)
+            }
+        }
 
     override fun observeItems(watchlistId: Long): Flow<List<WatchlistItem>> =
         itemDao.observeByWatchlist(watchlistId).map { rows -> rows.mapNotNull { it.toModelOrNull() } }

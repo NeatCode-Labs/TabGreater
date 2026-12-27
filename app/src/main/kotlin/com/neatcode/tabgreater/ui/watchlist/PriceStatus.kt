@@ -197,6 +197,7 @@ internal fun formatTradeAge(nowEpochMs: Long, tradeAtEpochMs: Long): String {
 private val PriceRefreshStatus.labelRes: Int
     @StringRes get() = when (this) {
         PriceRefreshStatus.EMPTY -> R.string.price_status_empty
+        PriceRefreshStatus.UNAVAILABLE -> R.string.price_status_unavailable
         PriceRefreshStatus.CURRENT -> R.string.price_status_current
         PriceRefreshStatus.REFRESHING -> R.string.price_status_refreshing
         PriceRefreshStatus.STALE -> R.string.price_status_stale
@@ -225,6 +226,7 @@ internal fun PriceRefreshIssue.explanationRes(nowEpochMs: Long): Int? = when (ki
 private val PriceRefreshStatus.detailRes: Int?
     @StringRes get() = when (this) {
         PriceRefreshStatus.EMPTY -> R.string.price_status_empty_detail
+        PriceRefreshStatus.UNAVAILABLE -> R.string.price_status_unavailable_detail
         PriceRefreshStatus.CURRENT -> R.string.price_status_current_detail
         PriceRefreshStatus.REFRESHING -> R.string.price_status_refreshing_detail
         PriceRefreshStatus.STALE, PriceRefreshStatus.ERROR -> null

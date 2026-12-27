@@ -1,0 +1,4 @@
+Saved pairs stay visible when you open a watchlist offline.
+• Watchlists now show a loading message until the saved list is ready.
+• A pair that TabGreater can no longer identify appears as Unavailable and still counts in Manage watchlists.
+• Tap an unavailable tile to select it for removal.

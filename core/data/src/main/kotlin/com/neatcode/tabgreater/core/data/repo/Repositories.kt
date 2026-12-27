@@ -16,10 +16,23 @@ import com.neatcode.tabgreater.core.model.WatchlistSnapshot
 import com.neatcode.tabgreater.core.model.backup.WatchlistBackup
 import kotlinx.coroutines.flow.Flow
 
+/** One stored row for the grid. An unreadable key still occupies a slot and can be removed by id. */
+data class SavedPair(
+    val id: Long,
+    val key: MarketKey?,
+    val position: Int,
+    val accentColor: Long? = null,
+    val unavailablePair: String? = null,
+)
+
 /** Watchlists and their items (Room-backed). All flows are hot from the database. */
 interface WatchlistRepository {
     fun observeWatchlists(): Flow<List<Watchlist>>
     fun observeWatchlist(id: Long): Flow<Watchlist?>
+    /** All rows counted by [observeItemCounts], independently of the market catalogue. */
+    fun observeSavedPairs(watchlistId: Long): Flow<List<SavedPair>>
+
+    /** Only entries with a usable canonical key, for market consumers. */
     fun observeItems(watchlistId: Long): Flow<List<WatchlistItem>>
 
     /** Every market key referenced by any watchlist (for cache pruning / live subscriptions). */

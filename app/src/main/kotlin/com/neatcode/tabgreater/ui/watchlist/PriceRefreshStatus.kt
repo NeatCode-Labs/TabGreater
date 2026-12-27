@@ -3,7 +3,7 @@ package com.neatcode.tabgreater.ui.watchlist
 import com.neatcode.tabgreater.core.model.MarketKey
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 
-enum class PriceRefreshStatus { EMPTY, CURRENT, REFRESHING, STALE, ERROR }
+enum class PriceRefreshStatus { EMPTY, UNAVAILABLE, CURRENT, REFRESHING, STALE, ERROR }
 
 enum class PriceIssueKind { OLD, UNCONFIRMED, ERROR }
 

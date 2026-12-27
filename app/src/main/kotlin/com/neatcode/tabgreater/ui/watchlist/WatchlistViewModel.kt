@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neatcode.tabgreater.core.data.flow.observeEach
 import com.neatcode.tabgreater.core.data.repo.MarketRepository
+import com.neatcode.tabgreater.core.data.repo.SavedPair
 import com.neatcode.tabgreater.core.data.repo.Sparkline
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
 import com.neatcode.tabgreater.core.data.repo.WatchlistRepository
@@ -156,11 +157,11 @@ class WatchlistViewModel(
         .flatMapLatest { watchlist ->
             val id = watchlist?.id
             if (id == null) flowOf(WatchlistItems(null, emptyList()))
-            else watchlistRepository.observeItems(id).map { WatchlistItems(id, it) }
+            else watchlistRepository.observeSavedPairs(id).map { WatchlistItems(id, it) }
         }
         .distinctUntilChanged()
 
-    private val itemsFlow: Flow<List<WatchlistItem>> = selectedItemsFlow
+    private val itemsFlow: Flow<List<SavedPair>> = selectedItemsFlow
         .map { it.items }
         .distinctUntilChanged()
 
@@ -171,7 +172,7 @@ class WatchlistViewModel(
         }
 
     private val keysFlow: StateFlow<Set<MarketKey>> = itemsFlow
-        .map { items -> items.mapTo(LinkedHashSet()) { it.key } }
+        .map { items -> items.mapNotNullTo(LinkedHashSet()) { it.key } }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptySet())
 
@@ -191,6 +192,9 @@ class WatchlistViewModel(
     }.map { markets ->
         // Names and settlement conditions only change when exchange metadata changes.
         markets.mapValues { (_, market) -> CardMarket(market, market.cardDisplayLabel()) }
+    }.onStart {
+        // Room already knows which rows to show. The catalogue only enriches them.
+        emit(emptyMap())
     }.catch { e -> Log.w(TAG, "market lookup failed", e); emit(emptyMap()) }
 
     private fun observeSourceMarkets(exchange: ExchangeId, keys: Set<MarketKey>): Flow<Map<MarketKey, Market>> = flow {
@@ -320,7 +324,7 @@ class WatchlistViewModel(
         val now = nowEpochMs()
         val tiles = buildTiles(inputs, period, sort, now)
         val issues = priceIssues(inputs, refresh, now)
-        val requestedKeys = inputs.items.mapTo(HashSet()) { it.key }
+        val requestedKeys = inputs.items.mapNotNullTo(HashSet()) { it.key }
         val refreshing = refresh.activeKeys.any { it in requestedKeys }
         // Only a genuinely outstanding first load can outlast the short foreground grace.
         // One old price, a failed call or a missing result still needs attention.
@@ -342,7 +346,8 @@ class WatchlistViewModel(
                 }
             ) LiveStatus.LIVE else LiveStatus.CONNECTING,
             priceRefreshStatus = when {
-                requestedKeys.isEmpty() -> PriceRefreshStatus.EMPTY
+                inputs.items.isEmpty() -> PriceRefreshStatus.EMPTY
+                requestedKeys.isEmpty() -> PriceRefreshStatus.UNAVAILABLE
                 issues.any { it.kind == PriceIssueKind.ERROR } -> PriceRefreshStatus.ERROR
                 refreshing && refresh.recovering -> PriceRefreshStatus.REFRESHING
                 issues.isEmpty() -> PriceRefreshStatus.CURRENT
@@ -366,7 +371,7 @@ class WatchlistViewModel(
      */
     fun previewPageState(watchlistId: Long): Flow<WatchlistPageUiState?> = combine(
         watchlistRepository.observeWatchlist(watchlistId),
-        watchlistRepository.observeItems(watchlistId),
+        watchlistRepository.observeSavedPairs(watchlistId),
     ) { watchlist, items ->
         if (watchlist == null) null else watchlist to items
     }
@@ -391,9 +396,10 @@ class WatchlistViewModel(
 
     private suspend fun buildCachedPageInputs(
         watchlist: Watchlist,
-        items: List<WatchlistItem>,
+        items: List<SavedPair>,
     ): TileInputs {
-        val keys = items.mapTo(LinkedHashSet()) { it.key }
+        val keys = items.mapNotNullTo(LinkedHashSet()) { it.key }
+        if (keys.isEmpty()) return TileInputs(watchlist.id, items, emptyMap(), emptyMap(), emptyMap(), watchlist.period)
         val markets = loadMarketMetadata(keys).mapValues { (_, market) ->
             CardMarket(market, market.cardDisplayLabel())
         }
@@ -409,10 +415,10 @@ class WatchlistViewModel(
     }
 
     private suspend fun loadCachedSparklines(
-        items: List<WatchlistItem>,
+        items: List<SavedPair>,
         period: SparkPeriod,
     ): Map<MarketKey, Sparkline> = coroutineScope {
-        items.asSequence().map { it.key }.distinct().map { key ->
+        items.asSequence().mapNotNull { it.key }.distinct().map { key ->
             async {
                 key to try {
                     sparklineRepository.cached(key, MarketIndex.chartPeriod(key, period))
@@ -621,7 +627,7 @@ class WatchlistViewModel(
         val requestId = ++refreshRequestGeneration
         refreshJob = viewModelScope.launch {
             val state = uiState.value
-            val keys = state.tiles.mapTo(LinkedHashSet()) { it.key }
+            val keys = state.tiles.mapNotNullTo(LinkedHashSet()) { it.key }
             if (keys.isEmpty()) return@launch
             refreshHistoryJob?.cancel()
             val generation = beginRecovery()
@@ -757,27 +763,28 @@ class WatchlistViewModel(
 
     private fun buildTiles(inputs: TileInputs, period: SparkPeriod, sort: SortMode, now: Long): List<TileUiState> {
         val rows = inputs.items.map { item ->
-            val marketState = inputs.tickers[item.key]
+            val key = item.key ?: return@map unavailableRow(item)
+            val marketState = inputs.tickers[key]
             val ticker = marketState?.ticker
-            val cardMarket = inputs.markets[item.key]
+            val cardMarket = inputs.markets[key]
             val market = cardMarket?.market
             val usesIndicative = market?.tradingSchedule == MarketHours.TRADFI_SESSION && ticker?.indexPrice != null
             val displayedPrice = if (usesIndicative) ticker.indexPrice else ticker?.last
             // The newest bar is still forming and its close only moves when the exchange pushes a
             // kline, so the line follows the live quote of the same price basis — never graft an
             // indicative index price onto LAST candles.
-            val rawSpark = inputs.sparks[item.key]
+            val rawSpark = inputs.sparks[key]
             val spark = when {
                 rawSpark == null -> null
                 usesIndicative && rawSpark.priceBasis != PriceBasis.INDEX -> rawSpark.withLast(ticker.last)
                 else -> rawSpark.withLast(displayedPrice)
             }
             val ended = market?.dailyContractEnded(now) == true
-            val index = MarketIndex.from(item.key)
-            val pair = cardMarket?.label ?: item.key.fallbackLabel
+            val index = MarketIndex.from(key)
+            val pair = cardMarket?.label ?: key.fallbackLabel
             val isEventOutcome = market?.instrumentKind == InstrumentKind.OUTCOME
             val marketContext = PriceFormat.cardUnit(market?.unit, pair)
-            val chartPeriod = MarketIndex.chartPeriod(item.key, period)
+            val chartPeriod = MarketIndex.chartPeriod(key, period)
             val usesIndexStats = usesIndexSparkline(usesIndicative, period, chartPeriod, spark)
             val numbers = tileNumbers(
                 period = period,
@@ -822,8 +829,8 @@ class WatchlistViewModel(
                 changePct = numbers.changePct,
                 tile = TileUiState(
                     itemId = item.id,
-                    key = item.key,
-                    exchangeLabel = item.key.exchange.displayName.uppercase(java.util.Locale.ROOT),
+                    key = key,
+                    exchangeLabel = key.exchange.displayName.uppercase(java.util.Locale.ROOT),
                     pair = pair,
                     marketContext = marketContext,
                     isEventOutcome = isEventOutcome,
@@ -869,7 +876,7 @@ class WatchlistViewModel(
                             null
                         },
                         when (marketState?.freshness) {
-                            PriceFreshness.OLD -> if (item.key.exchange == ExchangeId.HYPERLIQUID)
+                            PriceFreshness.OLD -> if (key.exchange == ExchangeId.HYPERLIQUID)
                                 "Showing an earlier trade price" else "Showing an earlier price update"
                             PriceFreshness.CURRENT -> null
                             else -> "Showing saved data until a price is confirmed"
@@ -903,6 +910,28 @@ private class Extras(
     val shrinkZeros: Boolean,
 )
 
+internal fun unavailableRow(item: SavedPair) = TileRow(
+    item = item,
+    price = null,
+    changePct = null,
+    tile = TileUiState(
+        itemId = item.id,
+        key = null,
+        exchangeLabel = "Unavailable",
+        pair = item.unavailablePair ?: "Saved pair",
+        priceText = null,
+        changeText = null,
+        absChangeText = null,
+        highText = null,
+        lowText = null,
+        volumeText = null,
+        isUp = false,
+        spark = null,
+        accent = item.accentColor,
+        statusDescription = "This saved pair is unavailable. Tap to select it.",
+    ),
+)
+
 private data class CardMarket(val market: Market, val label: String)
 
 private data class DailyOutcomeItem(
@@ -916,7 +945,7 @@ private data class DailyOutcomeItem(
 /** The four independent streams a tile is assembled from. */
 private data class TileInputs(
     val watchlistId: Long?,
-    val items: List<WatchlistItem>,
+    val items: List<SavedPair>,
     val markets: Map<MarketKey, CardMarket>,
     val tickers: Map<MarketKey, MarketState>,
     val sparks: Map<MarketKey, Sparkline>,
@@ -925,7 +954,7 @@ private data class TileInputs(
 
 private data class WatchlistItems(
     val watchlistId: Long?,
-    val items: List<WatchlistItem>,
+    val items: List<SavedPair>,
 )
 
 private data class DragOrder(
@@ -982,16 +1011,17 @@ private fun Market.dailyContractEnded(now: Long): Boolean = rolloverSeriesId != 
 
 private fun priceIssues(inputs: TileInputs, refresh: RefreshUi, now: Long): List<PriceRefreshIssue> =
     inputs.items.distinctBy { it.key }.mapNotNull { item ->
+        val key = item.key ?: return@mapNotNull null
         // A source-confirmed inactive listing can retain its final quote, but it should not keep
         // the active-price health indicator in a warning state.
-        val cardMarket = inputs.markets[item.key]
+        val cardMarket = inputs.markets[key]
         if (cardMarket?.market?.let { !it.active || it.dailyContractEnded(now) } == true) return@mapNotNull null
-        val state = inputs.tickers[item.key]
+        val state = inputs.tickers[key]
         if (state?.freshness == PriceFreshness.MARKET_CLOSED) return@mapNotNull null
         if (state?.failure == ExchangeFailureKind.MARKET_PAUSED || state?.ticker?.tradingPaused == true) return@mapNotNull null
-        val marker = refresh.failedAtConfirmation[item.key]
+        val marker = refresh.failedAtConfirmation[key]
         val failedRetry = marker != null &&
-            (state == null || !hasConfirmationAfterFailure(item.key, state, marker))
+            (state == null || !hasConfirmationAfterFailure(key, state, marker))
         val kind = when {
             state?.failure != null || failedRetry -> PriceIssueKind.ERROR
             state?.freshness == PriceFreshness.OLD -> PriceIssueKind.OLD
@@ -999,19 +1029,19 @@ private fun priceIssues(inputs: TileInputs, refresh: RefreshUi, now: Long): List
             else -> return@mapNotNull null
         }
         val market = cardMarket?.market
-        val trade = state?.ticker?.takeIf { item.key.exchange == ExchangeId.HYPERLIQUID && it.timestamp > 0L }
+        val trade = state?.ticker?.takeIf { key.exchange == ExchangeId.HYPERLIQUID && it.timestamp > 0L }
         PriceRefreshIssue(
-            key = item.key,
+            key = key,
             kind = kind,
-            marketLabel = cardMarket?.label?.replace('\n', ' ') ?: item.key.fallbackLabel,
+            marketLabel = cardMarket?.label?.replace('\n', ' ') ?: key.fallbackLabel,
             lastTradeAtEpochMs = trade?.timestamp,
             lastTradePrice = trade?.let {
                 val price = PriceFormat.formatPriceCompact(it.last, market?.pricePrecision ?: PriceFormat.fallbackPrecision(it.last))
-                val unit = PriceFormat.compactUnit(market?.unit) ?: item.key.quote
+                val unit = PriceFormat.compactUnit(market?.unit) ?: key.quote
                 "$price $unit"
             },
             lastPriceReceivedAtEpochMs = state?.confirmedAtEpochMs?.takeIf { it > 0 },
             failure = state?.failure ?: marker?.takeIf { failedRetry }?.failure,
-            hasDisplayedPrice = state?.ticker != null || inputs.sparks[item.key]?.lastClose != null,
+            hasDisplayedPrice = state?.ticker != null || inputs.sparks[key]?.lastClose != null,
         )
     }
