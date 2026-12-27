@@ -1057,6 +1057,57 @@ class WatchlistPriceStatusTest {
         assertFalse(vm.uiState.value.refreshInProgress)
     }
 
+    @Test
+    fun `the first confirmed price after a short outage does not wait behind the grid redraw timer`() =
+        runTest(dispatcher) {
+            watchlists.addItems(watchlists.ensureDefault(), listOf(btc))
+            settings.setWatchlistRefreshMs(5_000)
+            fun quote(price: Double, time: Long) =
+                marketState(btc, price, PriceFreshness.CURRENT).copy(confirmedAtElapsedMs = time)
+            live.states.value = mapOf(btc to quote(100.0, 100))
+            val vm = viewModel()
+            collectState(vm)
+            vm.onForeground()
+            vm.onPriceConnectionChanged(PriceConnection.ONLINE, 100)
+            runCurrent()
+            // Consume the free first redraw of the already-running subscription.
+            live.states.value = mapOf(btc to quote(101.0, 200))
+            runCurrent()
+            assertEquals("101", vm.uiState.value.tiles.single().priceText)
+            vm.onPriceConnectionChanged(PriceConnection.AIRPLANE, 250)
+            runCurrent()
+            assertEquals(PriceRefreshStatus.ERROR, vm.uiState.value.priceRefreshStatus)
+            val confirmedFrames = mutableListOf<String?>()
+            backgroundScope.launch {
+                vm.uiState.collect { state ->
+                    if (state.priceRefreshStatus == PriceRefreshStatus.CURRENT) {
+                        confirmedFrames += state.tiles.single().priceText
+                    }
+                }
+            }
+            advanceTimeBy(1_000)
+            live.refreshResultHandler = {
+                live.states.value = mapOf(btc to quote(102.0, 1_300))
+                RefreshResult(successful = setOf(btc))
+            }
+            vm.onPriceConnectionChanged(PriceConnection.ONLINE, 1_250)
+            runCurrent()
+            assertEquals(PriceRefreshStatus.CURRENT, vm.uiState.value.priceRefreshStatus)
+            assertEquals("102", vm.uiState.value.tiles.single().priceText)
+
+            assertTrue("Expected at least one confirmed frame", confirmedFrames.isNotEmpty())
+            assertTrue("No green frame may show the old price: $confirmedFrames", confirmedFrames.all { it == "102" })
+
+            // Subsequent updates still respect the configured redraw rate.
+            live.states.value = mapOf(btc to quote(103.0, 1_400))
+            advanceTimeBy(4_999)
+            runCurrent()
+            assertEquals("102", vm.uiState.value.tiles.single().priceText)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals("103", vm.uiState.value.tiles.single().priceText)
+        }
+
     private fun marketState(
         key: MarketKey,
         price: Double,

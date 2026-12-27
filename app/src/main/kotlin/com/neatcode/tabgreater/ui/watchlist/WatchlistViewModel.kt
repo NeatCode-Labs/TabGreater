@@ -127,18 +127,17 @@ class WatchlistViewModel(
         if (!foreground) return
         val before = refreshUi.value
         if (connection == before.connection) return
-        val reconnect = before.disconnectedAtMs?.takeIf { connection == PriceConnection.ONLINE }
-        if (connection?.preventsUpdates == true || reconnect != null) cancelPriceRefresh()
-        refreshUi.update {
-            it.copy(
-                connection = connection,
-                disconnectedAtMs = when {
-                    connection?.preventsUpdates == true -> it.disconnectedAtMs ?: elapsedMs
-                    connection == PriceConnection.ONLINE -> null
-                    else -> it.disconnectedAtMs
-                },
-            )
+        val offline = connection?.preventsUpdates == true
+        val reconnect = before.outage
+            ?.takeIf { it.reconnectKeys == null && connection == PriceConnection.ONLINE }
+            ?.copy(reconnectKeys = keysFlow.value)
+        if (offline || reconnect != null) cancelPriceRefresh()
+        val outage = when {
+            offline && before.connection?.preventsUpdates != true -> PriceOutage(elapsedMs)
+            reconnect != null -> reconnect
+            else -> before.outage
         }
+        refreshUi.update { it.copy(connection = connection, outage = outage) }
         if (reconnect != null) requestPrices(reconnect)
     }
 
@@ -279,7 +278,7 @@ class WatchlistViewModel(
                         changed = { a, b -> a.ticker?.let { x -> b.ticker?.let { redrawsTile(x, it) } } ?: (a.ticker != b.ticker) },
                         alwaysChanged = { a, b ->
                             a.freshness != b.freshness || a.failure != b.failure || a.loadingFirstPrice != b.loadingFirstPrice ||
-                                refreshUi.value.disconnectedAtMs?.let { since ->
+                                refreshUi.value.outage?.sinceMs?.let { since ->
                                     !a.confirmedAfter(since) && b.confirmedAfter(since)
                                 } == true
                         },
@@ -358,9 +357,9 @@ class WatchlistViewModel(
         val connection = refresh.connection?.takeIf { requestedKeys.any { key -> inputs.checksPrice(key, now) } }
         // Some networks (including VPNs) carry quotes while Android cannot validate them.
         // Old cached confirmations cannot clear an outage, but fresh exchange replies can.
-        val waitingForNetwork = refresh.disconnectedAtMs?.let { since ->
+        val waitingForNetwork = refresh.outage?.takeIf { it.reconnectKeys == null }?.let { outage ->
             requestedKeys.any { key ->
-                inputs.checksPrice(key, now) && inputs.tickers[key]?.confirmedAfter(since) != true
+                inputs.checksPrice(key, now) && inputs.tickers[key]?.confirmedAfter(outage.sinceMs) != true
             }
         } == true
         val hasError = issues.any { issue ->
@@ -666,15 +665,16 @@ class WatchlistViewModel(
         activeRefreshRecoveryGeneration = null
     }
 
-    fun refresh() = requestPrices(disconnectedAtMs = null)
+    fun refresh() = requestPrices(reconnect = null)
 
-    private fun requestPrices(disconnectedAtMs: Long?) {
+    private fun requestPrices(reconnect: PriceOutage?) {
         if (refreshJob?.isActive == true) return
         val requestId = ++refreshRequestGeneration
         refreshJob = viewModelScope.launch {
             val state = uiState.value
-            val keys = state.tiles.mapNotNullTo(LinkedHashSet()) { it.key }
+            val keys = reconnect?.reconnectKeys ?: state.tiles.mapNotNullTo(LinkedHashSet()) { it.key }
             if (keys.isEmpty()) return@launch
+            val disconnectedAtMs = reconnect?.sinceMs
             val automatic = disconnectedAtMs != null
             if (!automatic) refreshHistoryJob?.cancel()
             val generation = beginRecovery()
@@ -1029,9 +1029,16 @@ private data class SparklineInputs(
 )
 
 
+// Retain the time even after validation. The first new quote for each market must
+// bypass the grid timer, and only the active list was asked to confirm its prices.
+private data class PriceOutage(
+    val sinceMs: Long,
+    val reconnectKeys: Set<MarketKey>? = null, // null until the network is validated
+)
+
 private data class RefreshUi(
     val connection: PriceConnection? = null,
-    val disconnectedAtMs: Long? = null,
+    val outage: PriceOutage? = null,
     val reconnecting: Boolean = false,
     val recovering: Boolean = false,
     val lastDailyExpiry: Long? = null,
@@ -1095,6 +1102,10 @@ private fun priceIssues(inputs: TileInputs, refresh: RefreshUi, now: Long): List
             state?.failure != null || marker != null -> PriceIssueKind.ERROR
             state?.freshness == PriceFreshness.OLD -> PriceIssueKind.OLD
             state?.freshness != PriceFreshness.CURRENT -> PriceIssueKind.UNCONFIRMED
+            // The refresh job can finish before its new price reaches the grid. Judge the
+            // actual tile input, so a green check never accompanies the pre-outage quote.
+            refresh.outage != null && key in refresh.outage.reconnectKeys.orEmpty() &&
+                !state.confirmedAfter(refresh.outage.sinceMs) -> PriceIssueKind.UNCONFIRMED
             else -> return@mapNotNull null
         }
         val market = cardMarket?.market
