@@ -60,6 +60,7 @@ class LiveMarketDataRepository(
     private val scope: CoroutineScope,
     private val elapsed: () -> Long = monotonicClock,
     private val epoch: () -> Long = wallClock,
+    private val discardIdleConnections: suspend () -> Unit = {},
 ) : MarketDataRepository {
 
     private val tracker = SubscriptionTracker()
@@ -192,6 +193,9 @@ class LiveMarketDataRepository(
                 (state?.failure != null || state?.confirmedAfter(disconnectedAtMs) != true)
         }
         val wanted = keys.filterTo(linkedSetOf(), ::needsPrice)
+        // Cancelling a multiplexed request can leave its old route in the pool. Reusing it
+        // after another outage can cost a full read timeout even on a validated network.
+        if (wanted.isNotEmpty()) discardIdleConnections()
         // A sleeping socket may otherwise wait up to a minute. Leave streams which already
         // resumed alone. The regular subscription tracker still owns all exchange subscriptions.
         scheduleRestart(wanted.mapTo(mutableSetOf()) { it.exchange }, disconnectedAtMs)

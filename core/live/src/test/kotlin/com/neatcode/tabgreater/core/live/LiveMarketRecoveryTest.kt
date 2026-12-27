@@ -50,7 +50,11 @@ class LiveMarketRecoveryTest {
         override fun watchTickers(markets: List<Market>) = stream.onStart { streamStarts++ }.filter { tick -> markets.any { it.key == tick.key } }
         override fun watchKlines(market: Market, timeframe: Timeframe) = emptyFlow<Candle>()
     }
-    private fun TestScope.repo(dao: Dao, adapter: Adapter): LiveMarketDataRepository {
+    private fun TestScope.repo(
+        dao: Dao,
+        adapter: Adapter,
+        discardIdleConnections: suspend () -> Unit = {},
+    ): LiveMarketDataRepository {
         val catalogue = listOf(instrument, Market(other, "ETHEUR", 2))
         val markets = object : MarketRepository {
             override suspend fun refreshMarkets(exchange: ExchangeId, force: Boolean) = Result.success(Unit)
@@ -62,7 +66,9 @@ class LiveMarketRecoveryTest {
             ) = catalogue
         }
         return LiveMarketDataRepository(dao, markets, ExchangeRegistry(listOf(adapter)), backgroundScope,
-            elapsed = { testScheduler.currentTime }, epoch = { 1_800_000_000_000L + testScheduler.currentTime })
+            elapsed = { testScheduler.currentTime }, epoch = { 1_800_000_000_000L + testScheduler.currentTime },
+            discardIdleConnections = discardIdleConnections,
+        )
     }
 
     @Test fun `REST accepted without an observer supersedes a future-dated disk snapshot`() = runTest {
@@ -342,6 +348,27 @@ class LiveMarketRecoveryTest {
         assertEquals(PriceFreshness.CURRENT, repo.currentState(key)!!.freshness)
     }
 
+    @Test fun `discard idle routes once before a reconnect batch and keep them for normal refreshes`() = runTest {
+        val calls = mutableListOf<String>()
+        val adapter = Adapter().apply {
+            response = { markets ->
+                calls += "request"
+                markets.map { Ticker(it.key, 10.0, timestamp = 100) }
+            }
+        }
+        val repo = repo(Dao(), adapter) { calls += "discard" }
+        val keys = setOf(key, other)
+        repo.refreshResult(keys)
+        advanceTimeBy(100)
+        val loss = testScheduler.currentTime
+        advanceTimeBy(100)
+        repo.refreshAfterReconnect(keys, loss)
+        repo.refreshAfterReconnect(keys, loss)
+        repo.refreshAfterReconnect(emptySet(), loss)
+        repo.refreshResult(keys)
+        assertEquals(listOf("request", "discard", "request", "request"), calls)
+    }
+
     @Test fun `reconnect checks the unconfirmed part of the list and keeps a resumed stream`() = runTest {
         val batches = mutableListOf<Set<MarketKey>>()
         val adapter = Adapter().apply {
@@ -456,11 +483,13 @@ class LiveMarketRecoveryTest {
                 ))
             }
         }
-        val repo = repo(Dao(), adapter)
+        var discards = 0
+        val repo = repo(Dao(), adapter) { discards++ }
         val keys = setOf(key, other)
         repo.refreshResult(keys)
         advanceTimeBy(60_000)
         repo.refreshAfterReconnect(keys, 1_000)
+        assertEquals(0, discards)
         assertEquals(1, adapter.calls)
         assertEquals(ExchangeFailureKind.RATE_LIMITED, repo.currentState(key)?.failure)
         assertEquals(ExchangeFailureKind.REGION_RESTRICTED, repo.currentState(other)?.failure)
@@ -473,6 +502,7 @@ class LiveMarketRecoveryTest {
         assertEquals(2, adapter.calls)
         assertEquals(ExchangeFailureKind.MARKET_PAUSED, repo.currentState(key)?.failure)
         repo.refreshAfterReconnect(keys, 120_001)
+        assertEquals(1, discards)
         assertEquals(2, adapter.calls)
     }
 
