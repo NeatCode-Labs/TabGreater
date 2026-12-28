@@ -8,7 +8,6 @@
 
 <p align="center">
   <a href="https://github.com/NeatCode-Labs/TabGreater/releases/latest"><img src="https://img.shields.io/github/v/release/NeatCode-Labs/TabGreater?style=flat-square&amp;label=version&amp;color=blue" alt="Latest release"></a>
-  <a href="https://f-droid.org/packages/com.neatcode.tabgreater/"><img src="https://img.shields.io/f-droid/v/com.neatcode.tabgreater?style=flat-square&amp;label=F-Droid&amp;color=blue" alt="Version on F-Droid"></a>
   <a href="https://developer.android.com/about/versions/oreo"><img src="https://img.shields.io/badge/Android-8.0+-3DDC84?style=flat-square&amp;logo=android&amp;logoColor=white" alt="Android 8.0 or newer"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="GPL-3.0-or-later license"></a>
   <a href="docs/PRIVACY.md"><img src="https://img.shields.io/badge/telemetry-none-success?style=flat-square" alt="No telemetry"></a>
@@ -18,6 +17,12 @@
   <a href="https://play.google.com/store/apps/details?id=com.neatcode.tabgreater"><img src="https://img.shields.io/badge/Google%20Play-Download-414141?style=for-the-badge&amp;logo=googleplay" alt="Download from Google Play"></a>
   <a href="https://f-droid.org/packages/com.neatcode.tabgreater/"><img src="https://img.shields.io/badge/F--Droid-Download-1976D2?style=for-the-badge&amp;logo=f-droid" alt="Download from F-Droid"></a>
   <a href="https://github.com/NeatCode-Labs/TabGreater/releases/latest"><img src="https://img.shields.io/badge/GitHub-Download%20APK-181717?style=for-the-badge&amp;logo=github" alt="Download APK from GitHub"></a>
+</p>
+
+<p align="center">
+  <a href="https://tabgreater.com/stats#play"><picture><source media="(prefers-color-scheme: dark)" srcset="https://tabgreater.com/data/play-dark.svg"><img src="https://tabgreater.com/data/play.svg" alt="Check Google Play downloads"></picture></a>
+  <a href="https://tabgreater.com/stats#fdroid"><picture><source media="(prefers-color-scheme: dark)" srcset="https://tabgreater.com/data/fdroid-dark.svg"><img src="https://tabgreater.com/data/fdroid.svg" alt="Check F-Droid APK requests"></picture></a>
+  <a href="https://tabgreater.com/stats#github"><picture><source media="(prefers-color-scheme: dark)" srcset="https://tabgreater.com/data/github-dark.svg"><img src="https://tabgreater.com/data/github.svg" alt="Check GitHub APK downloads"></picture></a>
 </p>
 
 <p align="center">
@@ -145,9 +150,14 @@ latest signed APK from **[tabgreater.com/download](https://tabgreater.com/downlo
 **[GitHub Releases](https://github.com/NeatCode-Labs/TabGreater/releases/latest)**. Every GitHub
 release lists the SHA-256 of the APK and of the signing certificate.
 
-F-Droid rebuilds each release from source, verifies that the result matches the GitHub APK and ships
-that same APK signed with the NeatCode Labs key, so you can switch between F-Droid and GitHub without
-uninstalling.
+F-Droid rebuilds releases from source and checks that the result matches the GitHub APK.
+Both channels ship the same NeatCode Labs signature, so you can switch between them without
+uninstalling. The [F-Droid catalogue](https://f-droid.org/packages/com.neatcode.tabgreater/#latest)
+lists the versions currently available there.
+
+The [download statistics](https://tabgreater.com/stats) show the public Google Play milestone,
+F-Droid APK requests and GitHub APK downloads separately. Updates and repeat requests can count
+more than once. Follow any figure to check the source.
 
 Google Play distributes the `play` flavour, which drops `USE_EXACT_ALARM` and
 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` to comply with Play policy; user-granted exact alarms remain
@@ -161,8 +171,9 @@ Android 8.0 (API 26) or newer.
 - **Direct connections** — your device connects directly over HTTPS / WSS to Binance, Gate.io,
   Hyperliquid, CoinGecko (≤ 1 call/24 h) and, when viewing supported macro charts, official public
   archives (ECB, Federal Reserve Board, U.S. Treasury, U.S. EIA, BIS).
-- **Local data** — watchlists, settings and drawings stay on your device. Transient caches are
-  excluded from Android backup. You choose where to save exported files.
+- **Local data** — the app stores watchlists, settings and drawings on your device.
+  Android Backup can include this data if you enable it. Transient caches are excluded.
+  You choose where to save exported files.
 - **No keys, no trades** — the app never asks for exchange API keys and cannot place orders.
 
 Read the complete **[Privacy policy](docs/PRIVACY.md)**.
@@ -207,21 +218,23 @@ display a neutral Closed status.
 </details>
 
 <details>
-<summary><b>Is this TabTrader?</b></summary>
+<summary><b>How can I verify a TabGreater APK?</b></summary>
 
-No. TabGreater is an independent open-source project by NeatCode Labs. It is not affiliated with,
-endorsed by or connected to TabTrader or Trader Acquisition Corp.
+NeatCode Labs publishes the file hash and signing certificate fingerprint for the FOSS build.
+Follow the [verification instructions](https://tabgreater.com/download#verify) for the latest APK.
+For an older release, compare against the hashes in its
+[release notes](https://github.com/NeatCode-Labs/TabGreater/releases).
 
 </details>
 
 <details>
 <summary><b>Why does the widget need a foreground service and exact alarms?</b></summary>
 
-Android only lets an app refresh a widget on a reliable schedule from a foreground service, and
-exact alarms survive Doze at the cadence you pick. The app does not request `POST_NOTIFICATIONS`.
-On Android 13+, Android omits the foreground-service notice from the shade while listing the service
-in Task Manager; on Android 12 and earlier, a notice may appear in the shade. The Google Play build
-drops `USE_EXACT_ALARM` and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` to comply with Play policy.
+The foreground service keeps widgets up to date. When Android grants exact-alarm access, the
+app uses it for timed updates. [Doze and other battery restrictions](https://developer.android.com/training/monitoring-device-state/doze-standby)
+can delay a refresh. The app does not request `POST_NOTIFICATIONS`. On Android 13 and later,
+without this permission, Android lists the service in Task Manager and hides the notice from
+the notification drawer. On earlier versions, the notice may appear in the drawer.
 
 </details>
 
