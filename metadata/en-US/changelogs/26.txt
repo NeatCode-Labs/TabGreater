@@ -1,3 +1,4 @@
 Widget status in Settings now explains when a chart update times out.
 • The warning clears automatically when the chart updates again.
 • Price and chart warnings appear separately, so you can see which data needs updating.
+• Fixed a bug that could leave a widget showing only a refresh icon after an app upgrade.

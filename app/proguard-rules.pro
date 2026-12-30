@@ -7,6 +7,9 @@
 -keepclassmembers class com.neatcode.tabgreater.** { *** Companion; }
 -keepclasseswithmembers class com.neatcode.tabgreater.** { kotlinx.serialization.KSerializer serializer(...); }
 
+# Glance persists the canonical widget class name alongside the receiver across upgrades.
+-keepnames class com.neatcode.tabgreater.widget.TickerWidget
+
 # OkHttp
 -dontwarn okhttp3.**
 -dontwarn okio.**

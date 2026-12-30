@@ -84,18 +84,30 @@ class GlanceWidgetRefresher internal constructor(
     suspend fun refreshAll(includeSparklines: Boolean, force: Boolean): Int = renderLock.withLock {
         runCatching { configs.purgeInvalid() }
         val stored = configs.observeAll().first()
-        val live = reconcileConfigs(stored, boundIds.current())
+        val bound = boundIds.current()
+        val live = reconcileConfigs(stored, bound)
         dropOrphans(stored.keys - live.keys)
 
         val manager = GlanceAppWidgetManager(context)
-        val glanceIds = runCatching { manager.getGlanceIds(TickerWidget::class.java) }
-            .getOrElse { e ->
-                Log.w(TAG, "cannot enumerate widgets", e)
-                return@withLock 0
+        val indexed = try {
+            manager.getGlanceIds(TickerWidget::class.java).associateBy(manager::getAppWidgetId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "cannot enumerate widgets by class", e)
+            emptyMap()
+        }
+        val targets = widgetTargets(bound, indexed) { id ->
+            try {
+                manager.getGlanceIdBy(id)
+            } catch (e: IllegalArgumentException) {
+                // The launcher removed this widget between enumeration and lookup.
+                Log.w(TAG, "widget $id no longer bound", e)
+                null
             }
+        }
         val changed = mutableListOf<GlanceId>()
-        for (glanceId in glanceIds) {
-            val appWidgetId = manager.getAppWidgetId(glanceId)
+        for ((appWidgetId, glanceId) in targets) {
             val config = live[appWidgetId]
             if (config == null) {
                 // Retired exchange or cleared config: wipe stale Glance render model so the widget

@@ -18,6 +18,34 @@ class WidgetReconcileTest {
     private val eth = WidgetConfig(MarketKey("binance:ETH/USDT"))
 
     @Test
+    fun `a renamed widget class still repaints all bound ids including unconfigured widgets`() {
+        val result = widgetTargets(setOf(11, 22, 33), emptyMap()) { "glance-$it" }
+
+        assertEquals(mapOf(11 to "glance-11", 22 to "glance-22", 33 to "glance-33"), result)
+    }
+
+    @Test
+    fun `only missing ids need a lookup and removal during lookup leaves other widgets intact`() {
+        val lookedUp = mutableListOf<Int>()
+        val result = widgetTargets(setOf(11, 22, 33), mapOf(11 to "known", 44 to "removed")) {
+            lookedUp += it
+            if (it == 22) null else "restored"
+        }
+
+        assertEquals(listOf(22, 33), lookedUp)
+        assertEquals(mapOf(11 to "known", 33 to "restored"), result)
+    }
+
+    @Test
+    fun `use the class index when host lookup fails but respect a confirmed empty host`() {
+        val indexed = mapOf(11 to "known")
+
+        assertSame(indexed, widgetTargets(null, indexed) { error("unknown host id") })
+        assertSame(indexed, widgetTargets(setOf(11), indexed) { error("redundant lookup") })
+        assertTrue(widgetTargets(emptySet(), indexed) { error("no bound widgets") }.isEmpty())
+    }
+
+    @Test
     fun `configs whose widget is gone are dropped`() {
         val stored = mapOf(11 to btc, 22 to eth)
 

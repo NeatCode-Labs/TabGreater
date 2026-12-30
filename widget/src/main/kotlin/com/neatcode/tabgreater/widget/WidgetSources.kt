@@ -47,6 +47,26 @@ internal fun reconcileConfigs(
 ): Map<Int, WidgetConfig> = if (bound == null) stored else stored.filterKeys { it in bound }
 
 /**
+ * Glance indexes receivers by the persisted widget class name. Older releases obfuscated it,
+ * so a package upgrade can leave that index empty until the host sends another update.
+ * Resolve missing widgets directly by the host's id, including ones whose model needs clearing.
+ * Never guess ids from stored configurations when the host enumeration failed.
+ */
+internal fun <T : Any> widgetTargets(
+    bound: Set<Int>?,
+    indexed: Map<Int, T>,
+    resolve: (Int) -> T?,
+): Map<Int, T> {
+    if (bound == null || bound == indexed.keys) return indexed
+    return buildMap {
+        for (id in bound) {
+            val target = indexed[id] ?: resolve(id) ?: continue
+            put(id, target)
+        }
+    }
+}
+
+/**
  * Accepted in-process REST/stream values take precedence over disk. The timestamp fallback
  * supports repository implementations without receipt metadata and process-start cache reads.
  */
