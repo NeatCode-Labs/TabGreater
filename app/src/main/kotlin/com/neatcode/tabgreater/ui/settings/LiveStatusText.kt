@@ -4,6 +4,8 @@ import com.neatcode.tabgreater.core.live.LiveDiagnosticsState
 import com.neatcode.tabgreater.core.live.LiveSettingsValues
 import com.neatcode.tabgreater.core.live.TickerMode
 import com.neatcode.tabgreater.core.live.Transport
+import com.neatcode.tabgreater.core.live.WHAT_REST_ROUND
+import com.neatcode.tabgreater.core.live.WidgetChartIssue
 import com.neatcode.tabgreater.core.live.WidgetRefresh
 import java.time.Instant
 import java.time.ZoneId
@@ -19,8 +21,8 @@ import java.util.Locale
  * has to be unit-tested branch by branch, and the app ships English only. Keeping the
  * fragments next to the code that joins them is what makes both possible.
  *
- * Returns one or two lines: what the service is doing, then — when there is anything to report —
- * the last widget refresh, the socket state and the last error.
+ * The service, last widget refresh and socket state come first. Keep unresolved issues on
+ * their own lines and leave exception details out of the settings screen.
  *
  * @param zone the device time zone; injected so the tests do not depend on where they run.
  */
@@ -29,10 +31,9 @@ internal fun liveStatusText(
     diagnostics: LiveDiagnosticsState,
     zone: ZoneId = ZoneId.systemDefault(),
 ): String {
+    if (diagnostics.widgetCount == 0) return NO_WIDGETS
     val liveMode = live.widgetRefresh == WidgetRefresh.LIVE
     val head = when {
-        // Without a widget there is nothing for the service to do, and that is the whole answer.
-        diagnostics.widgetCount == 0 -> NO_WIDGETS
         diagnostics.serviceRunning -> listOfNotNull(
             SERVICE_RUNNING,
             // `mode` is null for the moment between "service started" and its first evaluation.
@@ -51,10 +52,17 @@ internal fun liveStatusText(
     val detail = listOfNotNull(
         diagnostics.lastWidgetRefreshAt.takeIf { it > 0L }?.let { "$LAST_UPDATE ${clock(it, zone)}" },
         if (liveMode && diagnostics.serviceRunning) "$SOCKETS ${diagnostics.streamStatus.name}" else null,
-        diagnostics.lastError,
     ).joinToString(SEPARATOR)
 
-    return if (detail.isEmpty()) head else "$head\n$detail"
+    val updateIssue = diagnostics.lastError?.let {
+        if (diagnostics.lastErrorWhat == WHAT_REST_ROUND) "Price update failed" else "Widget update failed"
+    }
+    val chartIssue = when {
+        diagnostics.chartIssues.isEmpty() -> null
+        diagnostics.chartIssues.values.all { it == WidgetChartIssue.TIMEOUT } -> "Chart update timed out"
+        else -> "Chart update failed"
+    }
+    return listOfNotNull(head, detail.ifEmpty { null }, updateIssue, chartIssue).joinToString("\n")
 }
 
 /**

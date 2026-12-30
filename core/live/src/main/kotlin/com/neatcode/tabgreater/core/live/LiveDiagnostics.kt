@@ -9,6 +9,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import com.neatcode.tabgreater.core.data.repo.Sparkline
+import com.neatcode.tabgreater.core.data.repo.SparklineRepository
+import com.neatcode.tabgreater.core.model.MarketKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +44,8 @@ data class LiveDiagnosticsState(
      * nothing about the REST round that failed a millisecond earlier.
      */
     val lastErrorWhat: String? = null,
+    /** A price or render failure and one or more failed charts can coexist. */
+    val chartIssues: Map<MarketKey, WidgetChartIssue> = emptyMap(),
     val ignoringBatteryOptimizations: Boolean = false,
     val canScheduleExactAlarms: Boolean = false,
     /** Millis until the watchdog alarm fires, or `null` when none is armed. */
@@ -78,7 +83,7 @@ class LiveDiagnostics(private val context: Context) {
         charging: Boolean,
         dataSaver: Boolean,
         powerSave: Boolean,
-        widgetCount: Int,
+        widgetKeys: Set<MarketKey>,
         canScheduleExactAlarms: Boolean,
     ) = _state.update {
         it.copy(
@@ -88,7 +93,8 @@ class LiveDiagnostics(private val context: Context) {
             charging = charging,
             dataSaver = dataSaver,
             powerSave = powerSave,
-            widgetCount = widgetCount,
+            widgetCount = widgetKeys.size,
+            chartIssues = it.chartIssues.filterKeys { key -> key in widgetKeys },
             canScheduleExactAlarms = canScheduleExactAlarms,
             ignoringBatteryOptimizations = isIgnoringBatteryOptimizations,
         )
@@ -104,6 +110,14 @@ class LiveDiagnostics(private val context: Context) {
     internal fun onHeartbeatArmed(inMs: Long?) = _state.update { it.copy(nextHeartbeatInMs = inMs) }
 
     internal fun onError(what: String, error: Throwable) = _state.update { it.withError(what, error) }
+
+    /** Shared by the service, fallback worker and the widget's refresh button. */
+    suspend fun refreshWidgetCharts(keys: Set<MarketKey>, repository: SparklineRepository): Boolean =
+        _state.refreshWidgetCharts(keys, repository)
+
+    internal fun onLiveChart(key: MarketKey, chart: Sparkline) {
+        _state.acceptWidgetChart(key, chart)
+    }
 }
 
 /** Label of the REST round, shared by the failure message and the recovery that clears it. */

@@ -116,7 +116,9 @@ no backend, account, ads or tracking.
   freely from 110 × 40 dp up to 4 × 2 and beyond. Optional sparklines cover 24
   hours for pairs and up to 30 days for daily indices. Choose timed updates
   (every 1, 2, 5 or 15 minutes) or a live connection using Android's foreground
-  service; battery use depends on cadence, device and network conditions.
+  service. Battery use depends on cadence, device and network conditions.
+  **Settings → WIDGETS → Status** reports price and chart problems separately.
+  A chart timeout warning clears when that chart updates again.
 - **Quick add** — the five biggest non-stablecoin, non-wrapped coins are one tap
   away when adding a pair (ranking powered by CoinGecko, cached 24 hours).
 - **Display & formatting** — Dark (default), Light and System themes; adjustable

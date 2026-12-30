@@ -10,6 +10,7 @@ import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.ActionCallback
 import com.neatcode.tabgreater.core.data.APP_SCOPE
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
+import com.neatcode.tabgreater.core.live.LiveDiagnostics
 import com.neatcode.tabgreater.core.live.LiveTickerLauncher
 import com.neatcode.tabgreater.core.live.MarketDataRepository
 import com.neatcode.tabgreater.core.model.MarketKey
@@ -147,8 +148,14 @@ class RefreshAction : ActionCallback {
                                 .onFailure { Log.w(TAG, "manual ticker round failed", it) }
                         },
                         async {
-                            runCatching { sparklines()?.refresh(keys, SparkPeriod.HOURS_24) }
-                                .onFailure { Log.w(TAG, "manual sparkline round failed", it) }
+                            val repository = sparklines() ?: return@async
+                            val diagnostics = GlobalContext.getOrNull()?.getOrNull<LiveDiagnostics>()
+                            if (diagnostics != null) {
+                                diagnostics.refreshWidgetCharts(keys, repository)
+                            } else {
+                                runCatching { repository.refresh(keys, SparkPeriod.HOURS_24) }
+                                    .onFailure { Log.w(TAG, "manual sparkline round failed", it) }
+                            }
                         },
                     ).awaitAll()
                 }

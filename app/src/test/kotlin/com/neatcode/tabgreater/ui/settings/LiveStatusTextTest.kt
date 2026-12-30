@@ -5,13 +5,36 @@ import com.neatcode.tabgreater.core.live.LiveSettingsValues
 import com.neatcode.tabgreater.core.live.LiveStatus
 import com.neatcode.tabgreater.core.live.TickerMode
 import com.neatcode.tabgreater.core.live.Transport
+import com.neatcode.tabgreater.core.live.WHAT_REST_ROUND
+import com.neatcode.tabgreater.core.live.WidgetChartIssue
 import com.neatcode.tabgreater.core.live.WidgetRefresh
+import com.neatcode.tabgreater.core.model.MarketKey
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.ZoneId
 
 /** Every branch of the Status row, which is the first thing to read when a widget goes stale. */
 class LiveStatusTextTest {
+
+    @Test
+    fun `a price failure is understandable without a raw exception or server message`() {
+        val text = liveStatusText(
+            live = LiveSettingsValues(),
+            diagnostics = LiveDiagnosticsState(
+                serviceRunning = true,
+                mode = TickerMode.TICK,
+                widgetCount = 3,
+                lastWidgetRefreshAt = REFRESHED_AT,
+                lastErrorWhat = WHAT_REST_ROUND,
+                lastError = "REST round: SocketTimeoutException timeout",
+            ),
+            zone = UTC,
+        )
+        assertEquals(
+            "Service running · Every 5 min · 3 widgets\nLast update 22:13:20\nPrice update failed",
+            text,
+        )
+    }
 
     @Test
     fun `no widget is the whole answer`() {
@@ -168,8 +191,40 @@ class LiveStatusTextTest {
         )
 
         assertEquals(
-            "Service idle · 2 widgets\nLast update 22:13:20 · refresh: IOException timeout",
+            "Service idle · 2 widgets\nLast update 22:13:20\nWidget update failed",
             text,
+        )
+    }
+
+    @Test
+    fun `a timed chart warning goes away on recovery without losing the price update time`() {
+        val state = LiveDiagnosticsState(
+            serviceRunning = true,
+            mode = TickerMode.TICK,
+            widgetCount = 3,
+            lastWidgetRefreshAt = REFRESHED_AT,
+            chartIssues = mapOf(MarketKey("binance:BTC/EUR") to WidgetChartIssue.TIMEOUT),
+        )
+        val normal = "Service running · Every 5 min · 3 widgets\nLast update 22:13:20"
+        assertEquals("$normal\nChart update timed out", liveStatusText(LiveSettingsValues(), state, UTC))
+        assertEquals(normal, liveStatusText(LiveSettingsValues(), state.copy(chartIssues = emptyMap()), UTC))
+        assertEquals("No widgets", liveStatusText(LiveSettingsValues(), state.copy(widgetCount = 0), UTC))
+    }
+
+    @Test
+    fun `independent price and chart problems are both visible without technical details`() {
+        val state = LiveDiagnosticsState(
+            widgetCount = 2,
+            lastErrorWhat = WHAT_REST_ROUND,
+            lastError = "REST round: IOException private details",
+            chartIssues = mapOf(
+                MarketKey("binance:BTC/EUR") to WidgetChartIssue.TIMEOUT,
+                MarketKey("binance:ETH/EUR") to WidgetChartIssue.FAILED,
+            ),
+        )
+        assertEquals(
+            "Service idle · 2 widgets\nPrice update failed\nChart update failed",
+            liveStatusText(LiveSettingsValues(), state, UTC),
         )
     }
 

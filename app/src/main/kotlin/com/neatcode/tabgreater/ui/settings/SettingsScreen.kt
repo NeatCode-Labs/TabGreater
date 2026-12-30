@@ -57,7 +57,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neatcode.tabgreater.BuildConfig
 import com.neatcode.tabgreater.R
+import com.neatcode.tabgreater.core.live.LiveDiagnosticsState
 import com.neatcode.tabgreater.core.live.LiveIntents
+import com.neatcode.tabgreater.core.live.LiveSettingsValues
 import com.neatcode.tabgreater.core.live.WidgetRefresh
 import com.neatcode.tabgreater.core.model.ImportMode
 import com.neatcode.tabgreater.ui.components.TGAppBar
@@ -212,11 +214,7 @@ fun SettingsScreen(
                         systemSettingsLauncher.launchOrIgnore(intent)
                     },
                 )
-                SettingRow(
-                    title = stringResource(R.string.settings_live_status),
-                    subtitle = liveStatusText(state.live, state.diagnostics),
-                    subtitleMaxLines = STATUS_MAX_LINES,
-                )
+                WidgetStatusRow(state.live, state.diagnostics)
                 if (isSamsung) {
                     SettingRow(
                         title = stringResource(R.string.settings_samsung),
@@ -430,6 +428,16 @@ private fun SwitchSettingRow(
     }
 }
 
+/** Keep both warnings visible on narrow screens and at larger font scales. */
+@Composable
+internal fun WidgetStatusRow(live: LiveSettingsValues, diagnostics: LiveDiagnosticsState) {
+    SettingRow(
+        title = stringResource(R.string.settings_live_status),
+        subtitle = liveStatusText(live, diagnostics),
+        subtitleMaxLines = Int.MAX_VALUE,
+    )
+}
+
 /** A 56 dp settings row: optional leading glyph, title over subtitle, optional trailing control. */
 @Composable
 private fun SettingRow(
@@ -507,9 +515,6 @@ private fun Context.describe(event: SettingsEvent): String = when (event) {
         ?.let { getString(R.string.settings_import_failed, it) }
         ?: getString(R.string.settings_import_failed_unknown)
 }
-
-/** The Status row is two lines, three when the live layer has an error to report. */
-private const val STATUS_MAX_LINES = 3
 
 private val SIDE_MARGIN = 16.dp
 private val ROW_HEIGHT = 56.dp

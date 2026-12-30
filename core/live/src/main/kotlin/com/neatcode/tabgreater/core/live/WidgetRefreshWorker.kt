@@ -14,7 +14,6 @@ import androidx.work.WorkerParameters
 import com.neatcode.tabgreater.core.data.repo.SparklineRepository
 import com.neatcode.tabgreater.core.exchange.ExchangeFailureKind
 import com.neatcode.tabgreater.core.exchange.exchangeFailureKind
-import com.neatcode.tabgreater.core.model.SparkPeriod
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
@@ -58,13 +57,7 @@ class WidgetRefreshWorker(
                 val transient = result.failures.values.any { it.exchangeFailureKind() == ExchangeFailureKind.TRANSIENT }
                 allFailedTransiently = result.successful.isEmpty() && transient
             }
-            try {
-                sparklines.refresh(keys, SparkPeriod.HOURS_24)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                diagnostics.onError("sparkline refresh", e)
-            }
+            diagnostics.refreshWidgetCharts(keys, sparklines)
             val painted = widgets.refreshAll(true)
             diagnostics.onWidgetRefresh(System.currentTimeMillis(), painted)
             if (allFailedTransiently) Result.retry() else Result.success()

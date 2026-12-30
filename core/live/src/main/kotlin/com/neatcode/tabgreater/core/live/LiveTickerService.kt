@@ -268,7 +268,11 @@ class LiveTickerService : Service() {
                     // window from the exchange kline stream, which is the only thing that keeps a
                     // widget-only pair from freezing at the price it had when it was configured.
                     for (key in keys) {
-                        launch { sparklines.observeSparkline(key, SparkPeriod.HOURS_24).collect { } }
+                        launch {
+                            sparklines.observeSparkline(key, SparkPeriod.HOURS_24).collect {
+                                diagnostics.onLiveChart(key, it)
+                            }
+                        }
                     }
                 }
             }
@@ -436,9 +440,7 @@ class LiveTickerService : Service() {
             return false
         }
         lastSparklineRestAt = now
-        return runCatchingSuspend("sparkline refresh") {
-            sparklines.refresh(keys, SparkPeriod.HOURS_24)
-        } != null
+        return diagnostics.refreshWidgetCharts(keys, sparklines)
     }
 
     private suspend fun refreshWidgets(includeSparklines: Boolean) {
@@ -526,7 +528,7 @@ class LiveTickerService : Service() {
             charging = session.env.charging,
             dataSaver = session.env.dataSaver,
             powerSave = session.env.powerSave,
-            widgetCount = session.keys.size,
+            widgetKeys = session.keys,
             canScheduleExactAlarms = alarms.canScheduleExact,
         )
     }
